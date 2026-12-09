@@ -96,11 +96,17 @@ SHA-256: $sha256
 <!-- versionCode: $versionCode -->
 "@
 
-    # Check if release tag already exists; replace assets or create new release cleanly
-    $null = & $ghExe release view $tag --repo $Repo 2>$null
-    if ($LASTEXITCODE -eq 0) {
+    # Check if release tag already exists without tripping PowerShell 5.1 $ErrorActionPreference=Stop on native stderr
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    $null = & $ghExe release view $tag --repo $Repo 2>&1
+    $releaseExists = ($LASTEXITCODE -eq 0)
+    $ErrorActionPreference = $prevEap
+
+    if ($releaseExists) {
         Write-Host "Updating existing release $tag..." -ForegroundColor Yellow
         & $ghExe release edit $tag --repo $Repo --title "Love Connect $tag" --notes $releaseBody
+        if ($LASTEXITCODE -ne 0) { throw "GitHub Release edit failed." }
         & $ghExe release upload $tag $apkFile.FullName $manifestPath --repo $Repo --clobber
     } else {
         Write-Host "Creating GitHub Release $tag..." -ForegroundColor Yellow
