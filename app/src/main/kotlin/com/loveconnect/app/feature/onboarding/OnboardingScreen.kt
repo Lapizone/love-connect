@@ -203,7 +203,10 @@ fun OnboardingScreen(
                                 if (repository.syncEngine.isFirebaseConfigured) {
                                     // Try real Credential Manager Google Sign-In with cryptographic nonce + unwrapped Activity
                                     val activity = context.findActivity()
-                                    val webClientId = runCatching { context.getString(R.string.default_web_client_id) }.getOrNull()
+                                    val webClientId = runCatching {
+                                        val resId = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
+                                        if (resId != 0) context.getString(resId) else null
+                                    }.getOrNull()
                                     var fallbackToAnonymous = false
                                     if (activity != null && !webClientId.isNullOrBlank()) {
                                         try {
