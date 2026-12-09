@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Love Connect</string>
+    <string name="widget_description">Days together, partner status, and quick access to Love Connect</string>
+    <string name="picture_widget_label">Love Connect Picture</string>
+    <string name="picture_widget_description">Live photo frame from your partner — snap a photo with filters and text straight to their home screen</string>
+</resources>

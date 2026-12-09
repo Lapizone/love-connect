@@ -1,0 +1,20 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "love-connect-push-relay",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-09",
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "enabled": true,
+      "invocation_logs": true
+    },
+    "traces": {
+      "enabled": true
+    }
+  },
+  "vars": {
+    "FIREBASE_PROJECT_ID": "YOUR_FIREBASE_PROJECT_ID",
+    "FIREBASE_RTDB_URL": "https://YOUR_FIREBASE_PROJECT_ID-default-rtdb.YOUR_REGION.firebasedatabase.app"
+  }
+}

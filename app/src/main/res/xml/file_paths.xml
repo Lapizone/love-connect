@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- Strictly scoped ONLY to downloaded SHA-256 verified APK updates (never exposes vault_blobs or Room DB) -->
+    <cache-path
+        name="apk_updates"
+        path="updates/" />
+</paths>

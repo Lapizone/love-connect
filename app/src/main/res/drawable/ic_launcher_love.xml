@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Warm obsidian backdrop -->
+    <path
+        android:fillColor="#FF121112"
+        android:pathData="M0,0h108v108h-108z" />
+    <!-- Subtle inner hairline ring -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FF2A2628"
+        android:strokeWidth="1.2"
+        android:pathData="M54,14 A40,40 0 1,0 54,94 A40,40 0 1,0 54,14 Z" />
+    <!-- Intertwined Partner Ring A (Champagne Gold) -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFE6C9A8"
+        android:strokeWidth="4.2"
+        android:strokeLineCap="round"
+        android:pathData="M43,36 A18,18 0 1,0 43,72 A18,18 0 1,0 43,36 Z" />
+    <!-- Intertwined Partner Ring B (Blush Rose) -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFD98B9A"
+        android:strokeWidth="4.2"
+        android:strokeLineCap="round"
+        android:pathData="M65,36 A18,18 0 1,0 65,72 A18,18 0 1,0 65,36 Z" />
+    <!-- Centered heart spark inside overlap -->
+    <path
+        android:fillColor="#FFD98B9A"
+        android:pathData="M54,60.5 C51.2,58.2 46.5,54.8 46.5,51.2 C46.5,48.8 48.3,47.2 50.4,47.2 C51.9,47.2 53.2,48.0 54,49.3 C54.8,48.0 56.1,47.2 57.6,47.2 C59.7,47.2 61.5,48.8 61.5,51.2 C61.5,54.8 56.8,58.2 54,60.5 Z" />
+</vector>

@@ -1,0 +1,100 @@
+name: Publish Signed APK Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "Release tag (for example v1.0.3)"
+        required: true
+        type: string
+      release_notes:
+        description: "Short changelog shown inside the app"
+        required: false
+        default: "Bug fixes and improvements."
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Restore signing keystore and local build config from repository secrets
+        env:
+          DEBUG_KEYSTORE_B64: ${{ secrets.LOVE_CONNECT_DEBUG_KEYSTORE_B64 }}
+          GOOGLE_SERVICES_B64: ${{ secrets.LOVE_CONNECT_GOOGLE_SERVICES_B64 }}
+          PUSH_RELAY_URL: ${{ secrets.LOVE_CONNECT_PUSH_RELAY_URL }}
+          KLIPY_KEY: ${{ secrets.LOVE_CONNECT_KLIPY_API_KEY }}
+          GIPHY_KEY: ${{ secrets.LOVE_CONNECT_GIPHY_API_KEY }}
+        run: |
+          if [ -z "$DEBUG_KEYSTORE_B64" ]; then
+            echo "ERROR: LOVE_CONNECT_DEBUG_KEYSTORE_B64 secret is required so release APKs keep the same signing certificate for in-place upgrades." >&2
+            exit 1
+          fi
+          mkdir -p "$HOME/.android"
+          printf '%s' "$DEBUG_KEYSTORE_B64" | base64 -d > "$HOME/.android/debug.keystore"
+          if [ -n "$GOOGLE_SERVICES_B64" ]; then
+            printf '%s' "$GOOGLE_SERVICES_B64" | base64 -d > app/google-services.json
+          fi
+          {
+            printf 'loveconnect.githubUpdatesRepo=%s\n' "${GITHUB_REPOSITORY}"
+            if [ -n "$PUSH_RELAY_URL" ]; then printf 'loveconnect.pushRelayUrl=%s\n' "$PUSH_RELAY_URL"; fi
+            if [ -n "$KLIPY_KEY" ]; then printf 'loveconnect.klipyApiKey=%s\n' "$KLIPY_KEY"; fi
+            if [ -n "$GIPHY_KEY" ]; then printf 'loveconnect.giphyApiKey=%s\n' "$GIPHY_KEY"; fi
+          } >> local.properties
+
+      - name: Run unit tests
+        run: ./gradlew :core:common:test :core:designsystem:testDebugUnitTest :core:crypto:testDebugUnitTest :core:network:testDebugUnitTest --no-daemon
+
+      - name: Build slim arm64-v8a APK
+        run: |
+          ./gradlew :app:assembleDebug -PphoneAbiOnly=true --no-daemon
+          cp app/build/outputs/apk/debug/app-debug.apk LoveConnect-Phone-arm64.apk
+
+      - name: Generate SHA-256 update-manifest.json
+        id: manifest
+        env:
+          REL_TAG: ${{ inputs.tag_name }}
+          REL_NOTES: ${{ inputs.release_notes }}
+        run: |
+          VC=$(grep -oP 'versionCode\s*=\s*\K\d+' app/build.gradle.kts | head -n1)
+          VN=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts | head -n1)
+          SHA=$(sha256sum LoveConnect-Phone-arm64.apk | awk '{print $1}')
+          SIZE=$(stat -c%s LoveConnect-Phone-arm64.apk)
+          NOW_MS=$(( $(date +%s) * 1000 ))
+          APK_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${REL_TAG}/LoveConnect-Phone-arm64.apk"
+          jq -n \
+            --argjson vc "$VC" \
+            --arg vn "$VN" \
+            --arg notes "$REL_NOTES" \
+            --arg apkUrl "$APK_URL" \
+            --arg sha "$SHA" \
+            --argjson size "$SIZE" \
+            --argjson now "$NOW_MS" \
+            '{available:true, versionCode:$vc, versionName:$vn, releaseNotes:$notes, apkUrl:$apkUrl, driveFileId:"", sha256:$sha, sizeBytes:$size, mandatory:false, publishedAt:$now}' \
+            > update-manifest.json
+          echo "vc=${VC}" >> "$GITHUB_OUTPUT"
+          echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REL_TAG: ${{ inputs.tag_name }}
+          REL_NOTES: ${{ inputs.release_notes }}
+          REL_VC: ${{ steps.manifest.outputs.vc }}
+          REL_SHA: ${{ steps.manifest.outputs.sha }}
+        run: |
+          BODY_FILE=$(mktemp)
+          printf '%s\n\nSHA-256: %s\n<!-- versionCode: %s -->\n' "$REL_NOTES" "$REL_SHA" "$REL_VC" > "$BODY_FILE"
+          gh release create "$REL_TAG" LoveConnect-Phone-arm64.apk update-manifest.json \
+            --title "Love Connect $REL_TAG" \
+            --notes-file "$BODY_FILE"
+          rm -f "$BODY_FILE"

@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Rich velvet obsidian-plum launcher canvas with warm romantic center glow -->
+    <path android:pathData="M0,0 H108 V108 H0 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="54"
+                android:centerY="48"
+                android:gradientRadius="62"
+                android:startColor="#FF381E2B"
+                android:centerColor="#FF1C1318"
+                android:endColor="#FF0D0A0C" />
+        </aapt:attr>
+    </path>
+    <!-- Delicate outer champagne orbital hairline -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#2AE6C9A8"
+        android:strokeWidth="1.2"
+        android:pathData="M54,14 A40,40 0 1,1 53.99,14 Z" />
+</vector>

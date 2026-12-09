@@ -1,0 +1,326 @@
+package com.loveconnect.core.database.prefs
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.loveconnect.core.common.model.CustomThemeSpec
+import com.loveconnect.core.common.model.HealthSharingLevel
+import com.loveconnect.core.common.model.LocationMode
+import com.loveconnect.core.common.model.SfxSoundPack
+import com.loveconnect.core.common.time.MonthEndPolicy
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import kotlinx.serialization.json.Json
+
+private val Context.lovePrefsDataStore: DataStore<Preferences> by preferencesDataStore(name = "love_connect_prefs")
+
+data class CoupleProfilePrefs(
+    val myName: String = "You",
+    val partnerName: String = "Partner",
+    val coupleId: String = "",
+    val partnerUid: String = "",
+    val isPaired: Boolean = false,
+    val relationshipStartIso: String = "2025-02-14",
+    val monthEndPolicy: MonthEndPolicy = MonthEndPolicy.LAST_DAY_OF_MONTH,
+    val myMood: String = "Thinking of you",
+    val partnerMood: String = "On my way home",
+    val locationMode: LocationMode = LocationMode.AMBIENT,
+    val healthSharingLevel: HealthSharingLevel = HealthSharingLevel.FULL,
+    val vaultBiometricLock: Boolean = true,
+    val flagSecureVault: Boolean = true,
+    val quietHoursEnabled: Boolean = false,
+    val discreetLockscreenNotifs: Boolean = true,
+    val pushRelayBaseUrl: String = "",
+    val safetySealWords: String = "amber · harbor · velvet · cedar · lantern · meadow",
+    val defaultPauseMinutes: Int = 60,
+    val pauseResumeAtEpochMs: Long = 0L,
+    val myAvatarPath: String = "",
+    val partnerAvatarPath: String = "",
+    val paperGrainEnabled: Boolean = true,
+    val savedGeofencesJson: String = "[]",
+    val lastArrivedFenceId: String = "",
+    val soundEffectsEnabled: Boolean = true,
+    val dailyQuestionStreak: Int = 1,
+    val dailyQuestionStateJson: String = "",
+    val loveCouponsJson: String = "",
+    val latestMomentPath: String = "",
+    val driveConnected: Boolean = false,
+    val driveSharedFolderId: String = "",
+    val partnerGoogleEmail: String = "",
+    val notifPrompted: Boolean = false,
+    val shreddedViewOnceIdsCsv: String = "",
+    val hapticsEnabled: Boolean = true,
+    val sfxPack: SfxSoundPack = SfxSoundPack.SOFT_CHIMES,
+    val callRingtoneUri: String = "",
+    val notificationSoundUri: String = "",
+    val showBloomCompanion: Boolean = true,
+    val bloomPoints: Int = 12,
+    val widgetPhotoPath: String = "",
+    val widgetPhotoCaption: String = "",
+    val widgetPhotoSender: String = "",
+    val widgetPhotoUpdatedAtMs: Long = 0L,
+    val widgetPhotoBlobId: String = "",
+    val myAvatarBlobId: String = "",
+    val partnerAvatarBlobId: String = "",
+    val partnerMoodUpdatedAtMs: Long = 0L,
+    val use24HourTime: Boolean = false,
+)
+
+class LovePreferencesRepository(
+    private val context: Context,
+    private val defaultPushRelayUrl: String = "",
+) {
+
+    private val json = Json { ignoreUnknownKeys = true }
+
+    private object Keys {
+        val THEME_JSON = stringPreferencesKey("theme_spec_json")
+        val MY_NAME = stringPreferencesKey("my_name")
+        val PARTNER_NAME = stringPreferencesKey("partner_name")
+        val COUPLE_ID = stringPreferencesKey("couple_id")
+        val PARTNER_UID = stringPreferencesKey("partner_uid")
+        val IS_PAIRED = booleanPreferencesKey("is_paired")
+        val START_DATE_ISO = stringPreferencesKey("relationship_start_iso")
+        val MONTH_END_POLICY = stringPreferencesKey("month_end_policy")
+        val MY_MOOD = stringPreferencesKey("my_mood")
+        val PARTNER_MOOD = stringPreferencesKey("partner_mood")
+        val LOCATION_MODE = stringPreferencesKey("location_mode")
+        val HEALTH_SHARING = stringPreferencesKey("health_sharing")
+        val VAULT_BIOMETRIC = booleanPreferencesKey("vault_biometric")
+        val FLAG_SECURE_VAULT = booleanPreferencesKey("flag_secure_vault")
+        val QUIET_HOURS = booleanPreferencesKey("quiet_hours")
+        val DISCREET_NOTIFS = booleanPreferencesKey("discreet_notifs")
+        val PUSH_RELAY_URL = stringPreferencesKey("push_relay_url")
+        val SAFETY_SEAL = stringPreferencesKey("safety_seal")
+        val DEFAULT_PAUSE_MIN = intPreferencesKey("default_pause_minutes")
+        val PAUSE_RESUME_AT = longPreferencesKey("pause_resume_at_epoch_ms")
+        val MY_AVATAR_PATH = stringPreferencesKey("my_avatar_path")
+        val PARTNER_AVATAR_PATH = stringPreferencesKey("partner_avatar_path")
+        val PAPER_GRAIN = booleanPreferencesKey("paper_grain_enabled")
+        val SAVED_GEOFENCES = stringPreferencesKey("saved_geofences_json")
+        val LAST_ARRIVED_FENCE_ID = stringPreferencesKey("last_arrived_fence_id")
+        val SOUND_EFFECTS = booleanPreferencesKey("sound_effects_enabled")
+        val DAILY_Q_STREAK = intPreferencesKey("daily_question_streak")
+        val DAILY_Q_STATE = stringPreferencesKey("daily_question_state_json")
+        val LOVE_COUPONS = stringPreferencesKey("love_coupons_json")
+        val LATEST_MOMENT_PATH = stringPreferencesKey("latest_moment_path")
+        val DRIVE_CONNECTED = booleanPreferencesKey("drive_connected")
+        val DRIVE_SHARED_FOLDER_ID = stringPreferencesKey("drive_shared_folder_id")
+        val PARTNER_GOOGLE_EMAIL = stringPreferencesKey("partner_google_email")
+        val NOTIF_PROMPTED = booleanPreferencesKey("notif_prompted")
+        val SHREDDED_VIEW_ONCE_IDS = stringPreferencesKey("shredded_view_once_ids_csv")
+        val HAPTICS_ENABLED = booleanPreferencesKey("haptics_enabled")
+        val SFX_PACK = stringPreferencesKey("sfx_pack")
+        val CALL_RINGTONE_URI = stringPreferencesKey("call_ringtone_uri")
+        val NOTIF_SOUND_URI = stringPreferencesKey("notification_sound_uri")
+        val SHOW_BLOOM = booleanPreferencesKey("show_bloom_companion")
+        val BLOOM_POINTS = intPreferencesKey("bloom_points")
+        val WIDGET_PHOTO_PATH = stringPreferencesKey("widget_photo_path")
+        val WIDGET_PHOTO_CAPTION = stringPreferencesKey("widget_photo_caption")
+        val WIDGET_PHOTO_SENDER = stringPreferencesKey("widget_photo_sender")
+        val WIDGET_PHOTO_UPDATED_AT = longPreferencesKey("widget_photo_updated_at")
+        val WIDGET_PHOTO_BLOB_ID = stringPreferencesKey("widget_photo_blob_id")
+        val MY_AVATAR_BLOB_ID = stringPreferencesKey("my_avatar_blob_id")
+        val PARTNER_AVATAR_BLOB_ID = stringPreferencesKey("partner_avatar_blob_id")
+        val PARTNER_MOOD_UPDATED_AT = longPreferencesKey("partner_mood_updated_at")
+        val USE_24_HOUR_TIME = booleanPreferencesKey("use_24_hour_time")
+    }
+
+    val themeSpecFlow: Flow<CustomThemeSpec> = context.lovePrefsDataStore.data.map { prefs ->
+        val raw = prefs[Keys.THEME_JSON]
+        if (raw.isNullOrBlank()) {
+            CustomThemeSpec()
+        } else {
+            runCatching { json.decodeFromString(CustomThemeSpec.serializer(), raw) }
+                .getOrDefault(CustomThemeSpec())
+        }
+    }
+
+    val profileFlow: Flow<CoupleProfilePrefs> = context.lovePrefsDataStore.data.map { prefs ->
+        CoupleProfilePrefs(
+            myName = prefs[Keys.MY_NAME] ?: "You",
+            partnerName = prefs[Keys.PARTNER_NAME] ?: "Partner",
+            coupleId = prefs[Keys.COUPLE_ID] ?: "",
+            partnerUid = prefs[Keys.PARTNER_UID] ?: "",
+            isPaired = prefs[Keys.IS_PAIRED] ?: false,
+            relationshipStartIso = prefs[Keys.START_DATE_ISO] ?: "2025-02-14",
+            monthEndPolicy = runCatching {
+                MonthEndPolicy.valueOf(prefs[Keys.MONTH_END_POLICY] ?: MonthEndPolicy.LAST_DAY_OF_MONTH.name)
+            }.getOrDefault(MonthEndPolicy.LAST_DAY_OF_MONTH),
+            myMood = prefs[Keys.MY_MOOD] ?: "Thinking of you",
+            partnerMood = prefs[Keys.PARTNER_MOOD] ?: "On my way home",
+            locationMode = runCatching {
+                LocationMode.valueOf(prefs[Keys.LOCATION_MODE] ?: LocationMode.AMBIENT.name)
+            }.getOrDefault(LocationMode.AMBIENT),
+            healthSharingLevel = runCatching {
+                HealthSharingLevel.valueOf(prefs[Keys.HEALTH_SHARING] ?: HealthSharingLevel.FULL.name)
+            }.getOrDefault(HealthSharingLevel.FULL),
+            vaultBiometricLock = prefs[Keys.VAULT_BIOMETRIC] ?: true,
+            flagSecureVault = prefs[Keys.FLAG_SECURE_VAULT] ?: true,
+            quietHoursEnabled = prefs[Keys.QUIET_HOURS] ?: false,
+            discreetLockscreenNotifs = prefs[Keys.DISCREET_NOTIFS] ?: true,
+            pushRelayBaseUrl = prefs[Keys.PUSH_RELAY_URL]?.takeIf { it.isNotBlank() } ?: defaultPushRelayUrl,
+            safetySealWords = prefs[Keys.SAFETY_SEAL] ?: "amber · harbor · velvet · cedar · lantern · meadow",
+            defaultPauseMinutes = prefs[Keys.DEFAULT_PAUSE_MIN] ?: 60,
+            pauseResumeAtEpochMs = prefs[Keys.PAUSE_RESUME_AT] ?: 0L,
+            myAvatarPath = prefs[Keys.MY_AVATAR_PATH] ?: "",
+            partnerAvatarPath = prefs[Keys.PARTNER_AVATAR_PATH] ?: "",
+            paperGrainEnabled = prefs[Keys.PAPER_GRAIN] ?: true,
+            savedGeofencesJson = prefs[Keys.SAVED_GEOFENCES] ?: "[]",
+            lastArrivedFenceId = prefs[Keys.LAST_ARRIVED_FENCE_ID] ?: "",
+            soundEffectsEnabled = prefs[Keys.SOUND_EFFECTS] ?: true,
+            dailyQuestionStreak = prefs[Keys.DAILY_Q_STREAK] ?: 1,
+            dailyQuestionStateJson = prefs[Keys.DAILY_Q_STATE] ?: "",
+            loveCouponsJson = prefs[Keys.LOVE_COUPONS] ?: "",
+            latestMomentPath = prefs[Keys.LATEST_MOMENT_PATH] ?: "",
+            driveConnected = prefs[Keys.DRIVE_CONNECTED] ?: false,
+            driveSharedFolderId = prefs[Keys.DRIVE_SHARED_FOLDER_ID] ?: "",
+            partnerGoogleEmail = prefs[Keys.PARTNER_GOOGLE_EMAIL] ?: "",
+            notifPrompted = prefs[Keys.NOTIF_PROMPTED] ?: false,
+            shreddedViewOnceIdsCsv = prefs[Keys.SHREDDED_VIEW_ONCE_IDS] ?: "",
+            hapticsEnabled = prefs[Keys.HAPTICS_ENABLED] ?: true,
+            sfxPack = runCatching {
+                SfxSoundPack.valueOf(prefs[Keys.SFX_PACK] ?: SfxSoundPack.SOFT_CHIMES.name)
+            }.getOrDefault(SfxSoundPack.SOFT_CHIMES),
+            callRingtoneUri = prefs[Keys.CALL_RINGTONE_URI] ?: "",
+            notificationSoundUri = prefs[Keys.NOTIF_SOUND_URI] ?: "",
+            showBloomCompanion = prefs[Keys.SHOW_BLOOM] ?: true,
+            bloomPoints = prefs[Keys.BLOOM_POINTS] ?: 12,
+            widgetPhotoPath = prefs[Keys.WIDGET_PHOTO_PATH] ?: "",
+            widgetPhotoCaption = prefs[Keys.WIDGET_PHOTO_CAPTION] ?: "",
+            widgetPhotoSender = prefs[Keys.WIDGET_PHOTO_SENDER] ?: "",
+            widgetPhotoUpdatedAtMs = prefs[Keys.WIDGET_PHOTO_UPDATED_AT] ?: 0L,
+            widgetPhotoBlobId = prefs[Keys.WIDGET_PHOTO_BLOB_ID] ?: "",
+            myAvatarBlobId = prefs[Keys.MY_AVATAR_BLOB_ID] ?: "",
+            partnerAvatarBlobId = prefs[Keys.PARTNER_AVATAR_BLOB_ID] ?: "",
+            partnerMoodUpdatedAtMs = prefs[Keys.PARTNER_MOOD_UPDATED_AT] ?: 0L,
+            use24HourTime = prefs[Keys.USE_24_HOUR_TIME] ?: false,
+        )
+    }
+
+    suspend fun saveTheme(spec: CustomThemeSpec) {
+        context.lovePrefsDataStore.edit { prefs ->
+            prefs[Keys.THEME_JSON] = json.encodeToString(CustomThemeSpec.serializer(), spec)
+        }
+    }
+
+    suspend fun updateProfile(transform: (CoupleProfilePrefs) -> CoupleProfilePrefs) {
+        context.lovePrefsDataStore.edit { prefs ->
+            val current = CoupleProfilePrefs(
+                myName = prefs[Keys.MY_NAME] ?: "You",
+                partnerName = prefs[Keys.PARTNER_NAME] ?: "Partner",
+                coupleId = prefs[Keys.COUPLE_ID] ?: "",
+                partnerUid = prefs[Keys.PARTNER_UID] ?: "",
+                isPaired = prefs[Keys.IS_PAIRED] ?: false,
+                relationshipStartIso = prefs[Keys.START_DATE_ISO] ?: "2025-02-14",
+                monthEndPolicy = runCatching {
+                    MonthEndPolicy.valueOf(prefs[Keys.MONTH_END_POLICY] ?: MonthEndPolicy.LAST_DAY_OF_MONTH.name)
+                }.getOrDefault(MonthEndPolicy.LAST_DAY_OF_MONTH),
+                myMood = prefs[Keys.MY_MOOD] ?: "Thinking of you",
+                partnerMood = prefs[Keys.PARTNER_MOOD] ?: "On my way home",
+                locationMode = runCatching {
+                    LocationMode.valueOf(prefs[Keys.LOCATION_MODE] ?: LocationMode.AMBIENT.name)
+                }.getOrDefault(LocationMode.AMBIENT),
+                healthSharingLevel = runCatching {
+                    HealthSharingLevel.valueOf(prefs[Keys.HEALTH_SHARING] ?: HealthSharingLevel.FULL.name)
+                }.getOrDefault(HealthSharingLevel.FULL),
+                vaultBiometricLock = prefs[Keys.VAULT_BIOMETRIC] ?: true,
+                flagSecureVault = prefs[Keys.FLAG_SECURE_VAULT] ?: true,
+                quietHoursEnabled = prefs[Keys.QUIET_HOURS] ?: false,
+                discreetLockscreenNotifs = prefs[Keys.DISCREET_NOTIFS] ?: true,
+                pushRelayBaseUrl = prefs[Keys.PUSH_RELAY_URL]?.takeIf { it.isNotBlank() } ?: defaultPushRelayUrl,
+                safetySealWords = prefs[Keys.SAFETY_SEAL] ?: "amber · harbor · velvet · cedar · lantern · meadow",
+                defaultPauseMinutes = prefs[Keys.DEFAULT_PAUSE_MIN] ?: 60,
+                pauseResumeAtEpochMs = prefs[Keys.PAUSE_RESUME_AT] ?: 0L,
+                myAvatarPath = prefs[Keys.MY_AVATAR_PATH] ?: "",
+                partnerAvatarPath = prefs[Keys.PARTNER_AVATAR_PATH] ?: "",
+                paperGrainEnabled = prefs[Keys.PAPER_GRAIN] ?: true,
+                savedGeofencesJson = prefs[Keys.SAVED_GEOFENCES] ?: "[]",
+                lastArrivedFenceId = prefs[Keys.LAST_ARRIVED_FENCE_ID] ?: "",
+                soundEffectsEnabled = prefs[Keys.SOUND_EFFECTS] ?: true,
+                dailyQuestionStreak = prefs[Keys.DAILY_Q_STREAK] ?: 1,
+                dailyQuestionStateJson = prefs[Keys.DAILY_Q_STATE] ?: "",
+                loveCouponsJson = prefs[Keys.LOVE_COUPONS] ?: "",
+                latestMomentPath = prefs[Keys.LATEST_MOMENT_PATH] ?: "",
+                driveConnected = prefs[Keys.DRIVE_CONNECTED] ?: false,
+                driveSharedFolderId = prefs[Keys.DRIVE_SHARED_FOLDER_ID] ?: "",
+                partnerGoogleEmail = prefs[Keys.PARTNER_GOOGLE_EMAIL] ?: "",
+                notifPrompted = prefs[Keys.NOTIF_PROMPTED] ?: false,
+                shreddedViewOnceIdsCsv = prefs[Keys.SHREDDED_VIEW_ONCE_IDS] ?: "",
+                hapticsEnabled = prefs[Keys.HAPTICS_ENABLED] ?: true,
+                sfxPack = runCatching {
+                    SfxSoundPack.valueOf(prefs[Keys.SFX_PACK] ?: SfxSoundPack.SOFT_CHIMES.name)
+                }.getOrDefault(SfxSoundPack.SOFT_CHIMES),
+                callRingtoneUri = prefs[Keys.CALL_RINGTONE_URI] ?: "",
+                notificationSoundUri = prefs[Keys.NOTIF_SOUND_URI] ?: "",
+                showBloomCompanion = prefs[Keys.SHOW_BLOOM] ?: true,
+                bloomPoints = prefs[Keys.BLOOM_POINTS] ?: 12,
+                widgetPhotoPath = prefs[Keys.WIDGET_PHOTO_PATH] ?: "",
+                widgetPhotoCaption = prefs[Keys.WIDGET_PHOTO_CAPTION] ?: "",
+                widgetPhotoSender = prefs[Keys.WIDGET_PHOTO_SENDER] ?: "",
+                widgetPhotoUpdatedAtMs = prefs[Keys.WIDGET_PHOTO_UPDATED_AT] ?: 0L,
+                widgetPhotoBlobId = prefs[Keys.WIDGET_PHOTO_BLOB_ID] ?: "",
+                myAvatarBlobId = prefs[Keys.MY_AVATAR_BLOB_ID] ?: "",
+                partnerAvatarBlobId = prefs[Keys.PARTNER_AVATAR_BLOB_ID] ?: "",
+                partnerMoodUpdatedAtMs = prefs[Keys.PARTNER_MOOD_UPDATED_AT] ?: 0L,
+                use24HourTime = prefs[Keys.USE_24_HOUR_TIME] ?: false,
+            )
+            val updated = transform(current)
+            prefs[Keys.MY_NAME] = updated.myName
+            prefs[Keys.PARTNER_NAME] = updated.partnerName
+            prefs[Keys.COUPLE_ID] = updated.coupleId
+            prefs[Keys.PARTNER_UID] = updated.partnerUid
+            prefs[Keys.IS_PAIRED] = updated.isPaired
+            prefs[Keys.START_DATE_ISO] = updated.relationshipStartIso
+            prefs[Keys.MONTH_END_POLICY] = updated.monthEndPolicy.name
+            prefs[Keys.MY_MOOD] = updated.myMood
+            prefs[Keys.PARTNER_MOOD] = updated.partnerMood
+            prefs[Keys.LOCATION_MODE] = updated.locationMode.name
+            prefs[Keys.HEALTH_SHARING] = updated.healthSharingLevel.name
+            prefs[Keys.VAULT_BIOMETRIC] = updated.vaultBiometricLock
+            prefs[Keys.FLAG_SECURE_VAULT] = updated.flagSecureVault
+            prefs[Keys.QUIET_HOURS] = updated.quietHoursEnabled
+            prefs[Keys.DISCREET_NOTIFS] = updated.discreetLockscreenNotifs
+            prefs[Keys.PUSH_RELAY_URL] = updated.pushRelayBaseUrl
+            prefs[Keys.SAFETY_SEAL] = updated.safetySealWords
+            prefs[Keys.DEFAULT_PAUSE_MIN] = updated.defaultPauseMinutes
+            prefs[Keys.PAUSE_RESUME_AT] = updated.pauseResumeAtEpochMs
+            prefs[Keys.MY_AVATAR_PATH] = updated.myAvatarPath
+            prefs[Keys.PARTNER_AVATAR_PATH] = updated.partnerAvatarPath
+            prefs[Keys.PAPER_GRAIN] = updated.paperGrainEnabled
+            prefs[Keys.SAVED_GEOFENCES] = updated.savedGeofencesJson
+            prefs[Keys.LAST_ARRIVED_FENCE_ID] = updated.lastArrivedFenceId
+            prefs[Keys.SOUND_EFFECTS] = updated.soundEffectsEnabled
+            prefs[Keys.DAILY_Q_STREAK] = updated.dailyQuestionStreak
+            prefs[Keys.DAILY_Q_STATE] = updated.dailyQuestionStateJson
+            prefs[Keys.LOVE_COUPONS] = updated.loveCouponsJson
+            prefs[Keys.LATEST_MOMENT_PATH] = updated.latestMomentPath
+            prefs[Keys.DRIVE_CONNECTED] = updated.driveConnected
+            prefs[Keys.DRIVE_SHARED_FOLDER_ID] = updated.driveSharedFolderId
+            prefs[Keys.PARTNER_GOOGLE_EMAIL] = updated.partnerGoogleEmail
+            prefs[Keys.NOTIF_PROMPTED] = updated.notifPrompted
+            prefs[Keys.SHREDDED_VIEW_ONCE_IDS] = updated.shreddedViewOnceIdsCsv
+            prefs[Keys.HAPTICS_ENABLED] = updated.hapticsEnabled
+            prefs[Keys.SFX_PACK] = updated.sfxPack.name
+            prefs[Keys.CALL_RINGTONE_URI] = updated.callRingtoneUri
+            prefs[Keys.NOTIF_SOUND_URI] = updated.notificationSoundUri
+            prefs[Keys.SHOW_BLOOM] = updated.showBloomCompanion
+            prefs[Keys.BLOOM_POINTS] = updated.bloomPoints
+            prefs[Keys.WIDGET_PHOTO_PATH] = updated.widgetPhotoPath
+            prefs[Keys.WIDGET_PHOTO_CAPTION] = updated.widgetPhotoCaption
+            prefs[Keys.WIDGET_PHOTO_SENDER] = updated.widgetPhotoSender
+            prefs[Keys.WIDGET_PHOTO_UPDATED_AT] = updated.widgetPhotoUpdatedAtMs
+            prefs[Keys.WIDGET_PHOTO_BLOB_ID] = updated.widgetPhotoBlobId
+            prefs[Keys.MY_AVATAR_BLOB_ID] = updated.myAvatarBlobId
+            prefs[Keys.PARTNER_AVATAR_BLOB_ID] = updated.partnerAvatarBlobId
+            prefs[Keys.PARTNER_MOOD_UPDATED_AT] = updated.partnerMoodUpdatedAtMs
+            prefs[Keys.USE_24_HOUR_TIME] = updated.use24HourTime
+        }
+    }
+}

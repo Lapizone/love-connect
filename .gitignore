@@ -1,0 +1,39 @@
+# Gradle & Android
+.gradle/
+build/
+**/build/
+local.properties
+*.iml
+.idea/
+.kotlin/
+captures/
+.cxx/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+
+# Secrets & Keystores (NEVER commit)
+app/google-services.json
+*-firebase-adminsdk-*.json
+service-account*.json
+*.jks
+*.keystore
+keystore.properties
+.env
+.env.*
+cloudflare-worker/.dev.vars
+cloudflare-worker/node_modules/
+cloudflare-worker/.wrangler/
+cloudflare-worker/dist/
+
+# OS, Local Handoff & Temp
+.DS_Store
+Thumbs.db
+*.log
+HANDOFF.md
+HANDOFF.local.md
+.planning/
+update-manifest.json
+cloudflare-worker/wrangler.local.jsonc

@@ -1,0 +1,1161 @@
+package com.loveconnect.app.feature.atlas
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color as AndroidColor
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
+import android.graphics.Rect
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.loveconnect.app.data.LoveRepository
+import com.loveconnect.core.common.model.GeofenceEvaluator
+import com.loveconnect.core.common.model.LocationMode
+import com.loveconnect.core.common.model.SurfaceSlot
+import com.loveconnect.core.common.time.GpsPausePolicy
+import com.loveconnect.core.common.time.GpsPausePreset
+import com.loveconnect.core.database.entity.PlaceMemoryEntity
+import com.loveconnect.core.database.prefs.CoupleProfilePrefs
+import com.loveconnect.core.designsystem.components.LocalLoveTapFeedback
+import com.loveconnect.core.designsystem.components.LoveBackgroundCanvas
+import com.loveconnect.core.designsystem.components.LoveButton
+import com.loveconnect.core.designsystem.components.LoveButtonVariant
+import com.loveconnect.core.designsystem.components.LoveCard
+import com.loveconnect.core.designsystem.components.LoveDatePickerField
+import com.loveconnect.core.designsystem.components.LoveIcon
+import com.loveconnect.core.designsystem.components.LoveStatusPill
+import com.loveconnect.core.designsystem.icons.LoveIcons
+import com.loveconnect.core.designsystem.theme.LoveTheme
+import com.loveconnect.core.designsystem.tokens.LoveRadius
+import com.loveconnect.core.designsystem.tokens.LoveSpacing
+import com.loveconnect.core.network.location.LocationTrackingService
+import com.loveconnect.core.network.places.PlaceSearchSuggestion
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.maplibre.android.camera.CameraPosition
+import org.maplibre.android.camera.CameraUpdateFactory
+import org.maplibre.android.geometry.LatLng
+import org.maplibre.android.maps.MapView
+import org.maplibre.android.maps.Style
+import org.maplibre.android.style.expressions.Expression
+import org.maplibre.android.style.layers.LineLayer
+import org.maplibre.android.style.layers.Property
+import org.maplibre.android.style.layers.PropertyFactory
+import org.maplibre.android.style.layers.SymbolLayer
+import org.maplibre.android.style.sources.GeoJsonSource
+import java.io.File
+import java.time.LocalDate
+
+@Composable
+fun AtlasScreen(repository: LoveRepository) {
+    val colors = LoveTheme.colors
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val tapFeedback = LocalLoveTapFeedback.current
+
+    val profile by repository.profileFlow.collectAsStateWithLifecycle(initialValue = CoupleProfilePrefs())
+    val myLoc by LocationTrackingService.myTelemetry.collectAsStateWithLifecycle()
+    val partnerLoc by repository.partnerTelemetry.collectAsStateWithLifecycle()
+    val places by repository.placesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+
+    var activeMode by remember { mutableIntStateOf(0) } // 0 = Live Location, 1 = Places We've Been
+    var showAddPlace by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    var searchResults by remember { mutableStateOf<List<PlaceSearchSuggestion>>(emptyList()) }
+    var isSearching by remember { mutableStateOf(false) }
+
+    var placeName by remember { mutableStateOf("") }
+    var placeCity by remember { mutableStateOf("") }
+    var placeCountry by remember { mutableStateOf("Philippines") }
+    var placeCategory by remember { mutableStateOf("Date spot") }
+    var placeNote by remember { mutableStateOf("") }
+    var visitedDateIso by remember { mutableStateOf(LocalDate.now().toString()) }
+    var pinnedLat by remember { mutableDoubleStateOf(0.0) }
+    var pinnedLng by remember { mutableDoubleStateOf(0.0) }
+    var isWishlist by remember { mutableStateOf(false) }
+    var newFenceName by remember { mutableStateOf("") }
+    var recenterTrigger by remember { mutableIntStateOf(0) }
+    var focusTarget by remember { mutableStateOf<Pair<Double, Double>?>(null) }
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+
+    val isPaused = profile.locationMode == LocationMode.PAUSED_SURPRISE &&
+        (profile.pauseResumeAtEpochMs == 0L || GpsPausePolicy.isPauseActive(profile.pauseResumeAtEpochMs, nowMs))
+
+    // Debounced live OpenStreetMap Photon Place Search ($0, zero API key!)
+    LaunchedEffect(searchQuery) {
+        val q = searchQuery.trim()
+        if (q.length < 2) {
+            searchResults = emptyList()
+            isSearching = false
+            return@LaunchedEffect
+        }
+        delay(320L)
+        isSearching = true
+        searchResults = repository.placeSearch.searchPlaces(
+            query = q,
+            biasLat = myLoc.latitude.takeIf { it != 0.0 },
+            biasLng = myLoc.longitude.takeIf { it != 0.0 },
+        )
+        isSearching = false
+    }
+
+    LaunchedEffect(profile.locationMode, profile.pauseResumeAtEpochMs) {
+        while (profile.locationMode == LocationMode.PAUSED_SURPRISE) {
+            nowMs = System.currentTimeMillis()
+            if (profile.pauseResumeAtEpochMs > 0L && !GpsPausePolicy.isPauseActive(profile.pauseResumeAtEpochMs, nowMs)) {
+                repository.toggleSurprisePause(paused = false)
+                break
+            }
+            delay(15_000L)
+        }
+    }
+
+    var hasFineLocation by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+                ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED,
+        )
+    }
+    var hasBgLocation by remember {
+        mutableStateOf(
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
+                ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED,
+        )
+    }
+
+    val atlasLifecycle = LocalLifecycleOwner.current
+    DisposableEffect(atlasLifecycle) {
+        val obs = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasFineLocation = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                hasBgLocation = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED
+                LocationTrackingService.refreshBatteryNow(context)
+            }
+        }
+        atlasLifecycle.lifecycle.addObserver(obs)
+        onDispose { atlasLifecycle.lifecycle.removeObserver(obs) }
+    }
+
+    val locationPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { perms ->
+        val granted = perms[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            perms[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        hasFineLocation = granted
+        if (granted) {
+            val intent = Intent(context, LocationTrackingService::class.java).apply {
+                action = LocationTrackingService.ACTION_START_AMBIENT
+            }
+            runCatching { ContextCompat.startForegroundService(context, intent) }
+        }
+    }
+
+    val bgLocationPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted -> hasBgLocation = granted }
+
+    val distanceKm = remember(myLoc.latitude, myLoc.longitude, partnerLoc.latitude, partnerLoc.longitude) {
+        if (partnerLoc.latitude == 0.0 && partnerLoc.longitude == 0.0) 0.0
+        else GeofenceEvaluator.distanceMeters(myLoc.latitude, myLoc.longitude, partnerLoc.latitude, partnerLoc.longitude) / 1000.0
+    }
+
+    val visitedPlaces = places.filterNot { it.isWishlist }
+    val wishlistPlaces = places.filter { it.isWishlist }
+    val uniqueCities = visitedPlaces.map { it.city.lowercase() }.distinct().size
+    val uniqueCountries = visitedPlaces.map { it.country.lowercase() }.distinct().size
+    val savedGeofences = remember(profile.savedGeofencesJson) { repository.parseGeofences(profile.savedGeofencesJson) }
+
+    LoveBackgroundCanvas(slot = SurfaceSlot.ATLAS) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = LoveSpacing.Space200)
+                .padding(top = LoveSpacing.Space200, bottom = 112.dp),
+            verticalArrangement = Arrangement.spacedBy(LoveSpacing.Space200),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(text = "Atlas", style = LoveTheme.type.heading5, color = colors.textPrimary)
+                LoveStatusPill(
+                    label = if (partnerLoc.mode == LocationMode.PAUSED_SURPRISE) "Surprise pause" else String.format("%.1f km apart", distanceKm),
+                    iconRes = LoveIcons.Compass,
+                    tone = colors.textAccent,
+                )
+            }
+
+            // Segmented Switch: Live Partner vs Places We've Been
+            Row(horizontalArrangement = Arrangement.spacedBy(LoveSpacing.Space75), modifier = Modifier.fillMaxWidth()) {
+                LoveButton(
+                    text = "Live map",
+                    leadingIcon = LoveIcons.NavigationArrow,
+                    variant = if (activeMode == 0) LoveButtonVariant.Primary else LoveButtonVariant.Secondary,
+                    onClick = { activeMode = 0; focusTarget = null },
+                    modifier = Modifier.weight(1f),
+                )
+                LoveButton(
+                    text = "Places (${visitedPlaces.size})",
+                    leadingIcon = LoveIcons.MapPin,
+                    variant = if (activeMode == 1) LoveButtonVariant.Primary else LoveButtonVariant.Secondary,
+                    onClick = { activeMode = 1; focusTarget = null },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            // Real Place Search Bar on Places Mode (Google-Maps-style POI search!)
+            if (activeMode == 1) {
+                Column(verticalArrangement = Arrangement.spacedBy(LoveSpacing.Space75)) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = { Text("Search cafe, restaurant, park, or tap map...") },
+                        leadingIcon = {
+                            LoveIcon(iconRes = LoveIcons.MapPin, contentDescription = null, tint = colors.textAccent, size = 18.dp)
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(LoveRadius.R24),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (isSearching) {
+                        Text(text = "Searching real places...", style = LoveTheme.type.caption5, color = colors.textSecondary)
+                    }
+                    if (searchResults.isNotEmpty()) {
+                        LoveCard(outerRadius = LoveRadius.R16, modifier = Modifier.fillMaxWidth()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(LoveSpacing.Space75)) {
+                                searchResults.forEach { hit ->
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(LoveRadius.R12))
+                                            .background(colors.surfaceSecondary)
+                                            .clickable {
+                                                tapFeedback()
+                                                placeName = hit.name
+                                                placeCity = hit.city
+                                                placeCountry = hit.country
+                                                placeCategory = hit.category
+                                                pinnedLat = hit.latitude
+                                                pinnedLng = hit.longitude
+                                                focusTarget = hit.latitude to hit.longitude
+                                                recenterTrigger++
+                                                searchQuery = ""
+                                                searchResults = emptyList()
+                                                showAddPlace = true
+                                            }
+                                            .padding(LoveSpacing.Space100),
+                                    ) {
+                                        LoveIcon(iconRes = LoveIcons.MapPin, contentDescription = null, tint = colors.textAccent, size = 18.dp)
+                                        Spacer(modifier = Modifier.width(LoveSpacing.Space75))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = hit.name,
+                                                style = LoveTheme.type.title4,
+                                                color = colors.textPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = hit.subtitle,
+                                                style = LoveTheme.type.caption5,
+                                                color = colors.textSecondary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        LoveIcon(iconRes = LoveIcons.Plus, contentDescription = "Pick place", tint = colors.textAccent, size = 16.dp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Geo-Anchored MapLibre + OpenFreeMap with Real Avatar Pin Markers + Labeled POI Place Pins + Tap-to-Pin!
+            val defaultFocusLat = if (activeMode == 0) {
+                if (partnerLoc.latitude != 0.0) partnerLoc.latitude else myLoc.latitude
+            } else {
+                visitedPlaces.firstOrNull()?.latitude ?: myLoc.latitude
+            }
+            val defaultFocusLng = if (activeMode == 0) {
+                if (partnerLoc.longitude != 0.0) partnerLoc.longitude else myLoc.longitude
+            } else {
+                visitedPlaces.firstOrNull()?.longitude ?: myLoc.longitude
+            }
+            val resolvedFocusLat = focusTarget?.first ?: defaultFocusLat
+            val resolvedFocusLng = focusTarget?.second ?: defaultFocusLng
+
+            var reverseGeocodeJob by remember { mutableStateOf<Job?>(null) }
+
+            GeoAnchoredAvatarAndPoiMapCard(
+                centerLat = resolvedFocusLat,
+                centerLng = resolvedFocusLng,
+                myLat = myLoc.latitude,
+                myLng = myLoc.longitude,
+                myName = profile.myName,
+                myAvatarPath = profile.myAvatarPath,
+                partnerLat = partnerLoc.latitude,
+                partnerLng = partnerLoc.longitude,
+                partnerName = profile.partnerName,
+                partnerAvatarPath = profile.partnerAvatarPath,
+                places = places,
+                draftPin = if (pinnedLat != 0.0 || pinnedLng != 0.0) Triple(pinnedLat, pinnedLng, placeName.ifBlank { "New pin" }) else null,
+                isDark = colors.isDark,
+                cameraFocusKey = activeMode * 1000 + recenterTrigger,
+                onRecenterClick = {
+                    focusTarget = null
+                    recenterTrigger++
+                },
+                onMapTapped = { tappedLat, tappedLng ->
+                    if (activeMode == 1) {
+                        tapFeedback()
+                        pinnedLat = tappedLat
+                        pinnedLng = tappedLng
+                        showAddPlace = true
+                        reverseGeocodeJob?.cancel()
+                        reverseGeocodeJob = scope.launch {
+                            val resolved = repository.placeSearch.reverseGeocode(tappedLat, tappedLng)
+                            if (resolved != null) {
+                                placeName = resolved.name
+                                placeCity = resolved.city
+                                placeCountry = resolved.country
+                                placeCategory = resolved.category
+                            } else if (placeName.isBlank()) {
+                                placeName = "Pinned memory"
+                            }
+                            repository.showTopToast("Dropped pin at ${placeName.ifBlank { "spot" }}")
+                        }
+                    }
+                },
+            )
+
+            if (activeMode == 0) {
+                LoveCard(outerRadius = LoveRadius.R24, modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "${profile.partnerName} · ${partnerLoc.placeLabel}",
+                                style = LoveTheme.type.title2,
+                                color = colors.textPrimary,
+                            )
+                            Text(
+                                text = "${partnerLoc.activityLabel} · ±${partnerLoc.accuracyMeters.toInt()}m GPS · ${partnerLoc.mode.label}",
+                                style = LoveTheme.type.caption2,
+                                color = colors.textSecondary,
+                            )
+                        }
+                        LoveStatusPill(
+                            label = "${partnerLoc.batteryPercent}%",
+                            iconRes = if (partnerLoc.isCharging) LoveIcons.BatteryCharging else LoveIcons.BatteryHigh,
+                            tone = if (partnerLoc.batteryPercent > 20) colors.success else colors.warning,
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(LoveSpacing.Space100))
+
+                    Text(
+                        text = if (partnerLoc.latitude == 0.0 && partnerLoc.longitude == 0.0) {
+                            "Coordinates hidden while paused"
+                        } else {
+                            String.format("%.5f, %.5f", partnerLoc.latitude, partnerLoc.longitude)
+                        },
+                        style = LoveTheme.type.monoBody,
+                        color = colors.textSecondary,
+                    )
+
+                    if (isPaused) {
+                        Spacer(modifier = Modifier.height(LoveSpacing.Space100))
+                        LoveStatusPill(
+                            label = "GPS paused · ${GpsPausePolicy.formatRemainingCountdown(profile.pauseResumeAtEpochMs, nowMs)}",
+                            iconRes = LoveIcons.Clock,
+                            tone = colors.warning,
+                        )
+                    } else if (!hasFineLocation) {
+                        Spacer(modifier = Modifier.height(LoveSpacing.Space100))
+                        LoveButton(
+                            text = "Enable live GPS on this phone",
+                            leadingIcon = LoveIcons.NavigationArrow,
+                            variant = LoveButtonVariant.Primary,
+                            onClick = {
+                                locationPermLauncher.launch(
+                                    arrayOf(
+                                        Manifest.permission.ACCESS_FINE_LOCATION,
+                                        Manifest.permission.ACCESS_COARSE_LOCATION,
+                                    ),
+                                )
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !hasBgLocation) {
+                        Spacer(modifier = Modifier.height(LoveSpacing.Space100))
+                        LoveButton(
+                            text = "Allow background GPS (when locked)",
+                            leadingIcon = LoveIcons.Compass,
+                            variant = LoveButtonVariant.Secondary,
+                            onClick = { bgLocationPermLauncher.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION) },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(LoveSpacing.Space200))
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(LoveSpacing.Space75), modifier = Modifier.fillMaxWidth()) {
+                        LoveButton(
+                            text = "Live 2s watch",
+                            leadingIcon = LoveIcons.NavigationArrow,
+                            onClick = {
+                                repository.requestLiveWatchBoost()
+                                val hasPerm = ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.ACCESS_FINE_LOCATION,
+                                ) == PackageManager.PERMISSION_GRANTED
+                                if (hasPerm) {
+                                    val i = Intent(context, LocationTrackingService::class.java).apply {
+                                        action = LocationTrackingService.ACTION_BOOST_LIVE_WATCH
+                                    }
+                                    runCatching { ContextCompat.startForegroundService(context, i) }
+                                } else {
+                                    locationPermLauncher.launch(
+                                        arrayOf(
+                                            Manifest.permission.ACCESS_FINE_LOCATION,
+                                            Manifest.permission.ACCESS_COARSE_LOCATION,
+                                        ),
+                                    )
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+
+                        LoveButton(
+                            text = if (isPaused) "Resume GPS" else "Pause GPS",
+                            leadingIcon = if (isPaused) LoveIcons.Eye else LoveIcons.Gift,
+                            variant = LoveButtonVariant.Secondary,
+                            onClick = {
+                                scope.launch {
+                                    repository.toggleSurprisePause(paused = !isPaused)
+                                    nowMs = System.currentTimeMillis()
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(LoveSpacing.Space100))
+                    Text(
+                        text = "Pause timer (auto-resumes · default ${GpsPausePreset.fromMinutes(profile.defaultPauseMinutes).label})",
+                        style = LoveTheme.type.caption5,
+                        color = colors.textSecondary,
+                    )
+                    Spacer(modifier = Modifier.height(LoveSpacing.Space50))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(LoveSpacing.Space75),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                    ) {
+                        GpsPausePreset.entries.forEach { preset ->
+                            val isDefault = profile.defaultPauseMinutes == preset.minutes
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 42.dp)
+                                    .clip(RoundedCornerShape(LoveRadius.Full))
+                                    .background(if (isDefault) colors.surfaceAccentSubtle else colors.surfaceSecondary)
+                                    .border(
+                                        1.dp,
+                                        if (isDefault) colors.borderAction else colors.borderPrimary,
+                                        RoundedCornerShape(LoveRadius.Full),
+                                    )
+                                    .clickable {
+                                        tapFeedback()
+                                        scope.launch {
+                                            repository.toggleSurprisePause(paused = true, durationMinutes = preset.minutes)
+                                            nowMs = System.currentTimeMillis()
+                                        }
+                                    }
+                                    .padding(horizontal = LoveSpacing.Space100, vertical = LoveSpacing.Space50),
+                            ) {
+                                Text(
+                                    text = preset.label,
+                                    style = LoveTheme.type.caption4,
+                                    color = if (isDefault) colors.textAccent else colors.textSecondary,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Arrived Safely Geofences Manager
+                LoveCard(outerRadius = LoveRadius.R24, modifier = Modifier.fillMaxWidth()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        LoveIcon(iconRes = LoveIcons.House, contentDescription = null, tint = colors.success, size = 20.dp)
+                        Spacer(modifier = Modifier.width(LoveSpacing.Space75))
+                        Text(text = "Arrived safely spots", style = LoveTheme.type.title3, color = colors.textPrimary)
+                    }
+                    Spacer(modifier = Modifier.height(LoveSpacing.Space50))
+                    Text(
+                        text = "Softly alerts ${profile.partnerName} when you arrive within 150m of a saved place.",
+                        style = LoveTheme.type.body6,
+                        color = colors.textSecondary,
+                    )
+                    Spacer(modifier = Modifier.height(LoveSpacing.Space100))
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(LoveSpacing.Space75),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        OutlinedTextField(
+                            value = newFenceName,
+                            onValueChange = { newFenceName = it },
+                            placeholder = { Text("Place name (e.g. Home, Work)") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(LoveRadius.R16),
+                            modifier = Modifier.weight(1f),
+                        )
+                        LoveButton(
+                            text = "Save",
+                            leadingIcon = LoveIcons.Plus,
+                            enabled = newFenceName.isNotBlank(),
+                            onClick = {
+                                scope.launch {
+                                    val saved = repository.saveGeofence(newFenceName, myLoc.latitude, myLoc.longitude)
+                                    if (saved) {
+                                        repository.showTopToast("Saved '${newFenceName.trim()}'")
+                                        newFenceName = ""
+                                    } else {
+                                        repository.showTopToast("Waiting for GPS fix", isError = true)
+                                    }
+                                }
+                            },
+                        )
+                    }
+
+                    if (savedGeofences.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(LoveSpacing.Space100))
+                        savedGeofences.forEach { fence ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = LoveSpacing.Space50),
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(text = fence.name, style = LoveTheme.type.title4, color = colors.textPrimary)
+                                    Text(
+                                        text = String.format("%.4f, %.4f · %dm radius", fence.latitude, fence.longitude, fence.radiusMeters.toInt()),
+                                        style = LoveTheme.type.monoCaption,
+                                        color = colors.textSecondary,
+                                    )
+                                }
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .defaultMinSize(minWidth = LoveSpacing.MinTouchTarget, minHeight = LoveSpacing.MinTouchTarget)
+                                        .clip(RoundedCornerShape(LoveRadius.R12))
+                                        .clickable { tapFeedback(); scope.launch { repository.removeGeofence(fence.id) } },
+                                ) {
+                                    LoveIcon(iconRes = LoveIcons.Trash, contentDescription = "Remove spot", tint = colors.iconSubtle, size = 18.dp)
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                // Couple Passport Stats
+                LoveCard(outerRadius = LoveRadius.R24, modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        PassportStat(value = "${visitedPlaces.size}", label = "Places")
+                        PassportStat(value = "$uniqueCities", label = "Cities")
+                        PassportStat(value = "$uniqueCountries", label = "Countries")
+                        PassportStat(value = "${wishlistPlaces.size}", label = "Wishlist")
+                    }
+                }
+
+                LoveButton(
+                    text = if (showAddPlace) "Close pin form" else "Pin a place (or tap map above)",
+                    leadingIcon = LoveIcons.Plus,
+                    variant = LoveButtonVariant.Primary,
+                    onClick = { showAddPlace = !showAddPlace },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                if (showAddPlace) {
+                    LoveCard(outerRadius = LoveRadius.R24, modifier = Modifier.fillMaxWidth()) {
+                        Text(text = "New place pin", style = LoveTheme.type.title3, color = colors.textPrimary)
+                        Spacer(modifier = Modifier.height(LoveSpacing.Space100))
+                        OutlinedTextField(
+                            value = placeName,
+                            onValueChange = { placeName = it },
+                            label = { Text("Place name") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(LoveRadius.R16),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Spacer(modifier = Modifier.height(LoveSpacing.Space75))
+                        Row(horizontalArrangement = Arrangement.spacedBy(LoveSpacing.Space75)) {
+                            OutlinedTextField(
+                                value = placeCity,
+                                onValueChange = { placeCity = it },
+                                label = { Text("City") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(LoveRadius.R16),
+                                modifier = Modifier.weight(1f),
+                            )
+                            OutlinedTextField(
+                                value = placeCountry,
+                                onValueChange = { placeCountry = it },
+                                label = { Text("Country") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(LoveRadius.R16),
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(LoveSpacing.Space75))
+                        LoveDatePickerField(
+                            label = if (isWishlist) "Target visit date" else "Date visited",
+                            dateIso = visitedDateIso,
+                            onDateSelected = { visitedDateIso = it },
+                        )
+                        Spacer(modifier = Modifier.height(LoveSpacing.Space75))
+                        OutlinedTextField(
+                            value = placeNote,
+                            onValueChange = { placeNote = it },
+                            label = { Text("Favorite memory there") },
+                            shape = RoundedCornerShape(LoveRadius.R16),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Spacer(modifier = Modifier.height(LoveSpacing.Space100))
+                        Row(horizontalArrangement = Arrangement.spacedBy(LoveSpacing.Space75)) {
+                            LoveButton(
+                                text = if (isWishlist) "Wishlist" else "Visited",
+                                variant = LoveButtonVariant.Secondary,
+                                onClick = { isWishlist = !isWishlist },
+                                modifier = Modifier.weight(1f),
+                            )
+                            LoveButton(
+                                text = "Save pin",
+                                leadingIcon = LoveIcons.Check,
+                                enabled = placeName.isNotBlank(),
+                                onClick = {
+                                    val saveLat = if (pinnedLat != 0.0 || pinnedLng != 0.0) pinnedLat else myLoc.latitude
+                                    val saveLng = if (pinnedLat != 0.0 || pinnedLng != 0.0) pinnedLng else myLoc.longitude
+                                    scope.launch {
+                                        repository.addPlace(
+                                            name = placeName,
+                                            city = placeCity.ifBlank { "Nearby" },
+                                            country = placeCountry.ifBlank { "Philippines" },
+                                            category = if (isWishlist) "Wishlist" else placeCategory,
+                                            lat = saveLat,
+                                            lng = saveLng,
+                                            visitedDateIso = visitedDateIso,
+                                            isWishlist = isWishlist,
+                                            rating = 5,
+                                            memoryNote = placeNote,
+                                        )
+                                        repository.showTopToast("Pinned '${placeName.trim()}'")
+                                        placeName = ""
+                                        placeCity = ""
+                                        placeNote = ""
+                                        pinnedLat = 0.0
+                                        pinnedLng = 0.0
+                                        showAddPlace = false
+                                    }
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+
+                // Tappable Place Memory Cards (tapping flies map camera right to that pin!)
+                places.forEach { place ->
+                    LoveCard(
+                        outerRadius = LoveRadius.R24,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            focusTarget = place.latitude to place.longitude
+                            recenterTrigger++
+                        },
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(text = place.name, style = LoveTheme.type.title3, color = colors.textPrimary)
+                                Text(
+                                    text = "${place.city}, ${place.country}",
+                                    style = LoveTheme.type.caption2,
+                                    color = colors.textSecondary,
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(LoveSpacing.Space75))
+                            LoveStatusPill(
+                                label = if (place.isWishlist) "Wishlist" else place.category,
+                                iconRes = LoveIcons.MapPin,
+                                tone = if (place.isWishlist) colors.warning else colors.textAccent,
+                            )
+                        }
+                        if (place.memoryNote.isNotBlank()) {
+                            Spacer(modifier = Modifier.height(LoveSpacing.Space75))
+                            Text(text = place.memoryNote, style = LoveTheme.type.body6, color = colors.textSecondary)
+                        }
+                        Spacer(modifier = Modifier.height(LoveSpacing.Space100))
+                        Row(
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(LoveRadius.R12))
+                                .background(colors.surfaceSecondary)
+                                .padding(horizontal = LoveSpacing.Space100, vertical = LoveSpacing.Space50),
+                        ) {
+                            Text(text = place.visitedDateIso, style = LoveTheme.type.monoCaption, color = colors.textAccent)
+                            Text(
+                                text = String.format("%.4f, %.4f", place.latitude, place.longitude),
+                                style = LoveTheme.type.monoCaption,
+                                color = colors.textTertiary,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PassportStat(value: String, label: String) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(text = value, style = LoveTheme.type.monoTitle, color = LoveTheme.colors.textPrimary)
+        Text(text = label, style = LoveTheme.type.caption4, color = LoveTheme.colors.textSecondary)
+    }
+}
+
+/**
+ * Geo-Anchored MapLibre + OpenFreeMap Vector Map with:
+ *  - REAL circular partner in-app avatar pin markers (`SymbolLayer` custom bitmaps with gold/rose ring + pointer!)
+ *  - Rich labeled Place POI pins (`SymbolLayer` teardrop pins + readable labels like Google Maps!)
+ *  - Tap anywhere on map to drop a pin & reverse-geocode!
+ */
+@Composable
+private fun GeoAnchoredAvatarAndPoiMapCard(
+    centerLat: Double,
+    centerLng: Double,
+    myLat: Double,
+    myLng: Double,
+    myName: String,
+    myAvatarPath: String,
+    partnerLat: Double,
+    partnerLng: Double,
+    partnerName: String,
+    partnerAvatarPath: String,
+    places: List<PlaceMemoryEntity>,
+    draftPin: Triple<Double, Double, String>?,
+    isDark: Boolean,
+    cameraFocusKey: Int,
+    onRecenterClick: () -> Unit,
+    onMapTapped: (Double, Double) -> Unit,
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val mapView = remember { MapView(context).apply { onCreate(null) } }
+    val styleUrl = if (isDark) {
+        "https://tiles.openfreemap.org/styles/dark"
+    } else {
+        "https://tiles.openfreemap.org/styles/positron"
+    }
+
+    var myPinBmp by remember(myAvatarPath, myName) { mutableStateOf<Bitmap?>(null) }
+    var partnerPinBmp by remember(partnerAvatarPath, partnerName) { mutableStateOf<Bitmap?>(null) }
+    val poiVisitedBmp = remember { buildPoiTeardropPinBitmap(AndroidColor.parseColor("#D98B9A")) }
+    val poiWishlistBmp = remember { buildPoiTeardropPinBitmap(AndroidColor.parseColor("#E0B45C")) }
+
+    LaunchedEffect(myAvatarPath, myName) {
+        myPinBmp = withContext(Dispatchers.Default) {
+            buildAvatarPinBitmap(myAvatarPath, myName.take(1).uppercase(), AndroidColor.parseColor("#E6C9A8"))
+        }
+    }
+    LaunchedEffect(partnerAvatarPath, partnerName) {
+        partnerPinBmp = withContext(Dispatchers.Default) {
+            buildAvatarPinBitmap(partnerAvatarPath, partnerName.take(1).uppercase(), AndroidColor.parseColor("#D98B9A"))
+        }
+    }
+
+    fun esc(s: String): String = s.replace("\\", "").replace("\"", "'").replace("\n", " ").take(28)
+
+    fun buildGeoJsonLayers(): Triple<String, String, String> {
+        val partnerFeatures = mutableListOf<String>()
+        if (myLat != 0.0 || myLng != 0.0) {
+            partnerFeatures += """{"type":"Feature","properties":{"icon":"lc_av_me","title":"${esc(myName)}"},"geometry":{"type":"Point","coordinates":[$myLng,$myLat]}}"""
+        }
+        if (partnerLat != 0.0 || partnerLng != 0.0) {
+            partnerFeatures += """{"type":"Feature","properties":{"icon":"lc_av_partner","title":"${esc(partnerName)}"},"geometry":{"type":"Point","coordinates":[$partnerLng,$partnerLat]}}"""
+        }
+        val peopleJson = """{"type":"FeatureCollection","features":[${partnerFeatures.joinToString(",")}]}"""
+
+        val poiFeatures = mutableListOf<String>()
+        places.forEach { p ->
+            val icon = if (p.isWishlist) "lc_poi_wish" else "lc_poi_visit"
+            poiFeatures += """{"type":"Feature","properties":{"icon":"$icon","title":"${esc(p.name)}"},"geometry":{"type":"Point","coordinates":[${p.longitude},${p.latitude}]}}"""
+        }
+        if (draftPin != null) {
+            poiFeatures += """{"type":"Feature","properties":{"icon":"lc_poi_wish","title":"${esc(draftPin.third)}"},"geometry":{"type":"Point","coordinates":[${draftPin.second},${draftPin.first}]}}"""
+        }
+        val poiJson = """{"type":"FeatureCollection","features":[${poiFeatures.joinToString(",")}]}"""
+
+        val arcJson = if ((myLat != 0.0 || myLng != 0.0) && (partnerLat != 0.0 || partnerLng != 0.0)) {
+            """{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"LineString","coordinates":[[$myLng,$myLat],[$partnerLng,$partnerLat]]}}]}"""
+        } else {
+            """{"type":"FeatureCollection","features":[]}"""
+        }
+        return Triple(peopleJson, poiJson, arcJson)
+    }
+
+    fun uploadPinBitmaps(style: Style) {
+        myPinBmp?.let { style.addImage("lc_av_me", it) }
+        partnerPinBmp?.let { style.addImage("lc_av_partner", it) }
+        style.addImage("lc_poi_visit", poiVisitedBmp)
+        style.addImage("lc_poi_wish", poiWishlistBmp)
+    }
+
+    fun applyGeoLayers(style: Style) {
+        val (peopleJson, poiJson, arcJson) = buildGeoJsonLayers()
+
+        val arcSrc = style.getSourceAs<GeoJsonSource>("lc_arc_src")
+        if (arcSrc != null) {
+            arcSrc.setGeoJson(arcJson)
+        } else {
+            style.addSource(GeoJsonSource("lc_arc_src", arcJson))
+            style.addLayer(
+                LineLayer("lc_arc_layer", "lc_arc_src").withProperties(
+                    PropertyFactory.lineColor("#D98B9A"),
+                    PropertyFactory.lineWidth(2.4f),
+                    PropertyFactory.lineDasharray(arrayOf(2.5f, 2.0f)),
+                    PropertyFactory.lineOpacity(0.85f),
+                ),
+            )
+        }
+
+        val poiSrc = style.getSourceAs<GeoJsonSource>("lc_poi_src")
+        if (poiSrc != null) {
+            poiSrc.setGeoJson(poiJson)
+        } else {
+            style.addSource(GeoJsonSource("lc_poi_src", poiJson))
+            style.addLayer(
+                SymbolLayer("lc_poi_layer", "lc_poi_src").withProperties(
+                    PropertyFactory.iconImage(Expression.get("icon")),
+                    PropertyFactory.iconAnchor(Property.ICON_ANCHOR_BOTTOM),
+                    PropertyFactory.iconAllowOverlap(true),
+                    PropertyFactory.textField(Expression.get("title")),
+                    PropertyFactory.textSize(11.5f),
+                    PropertyFactory.textOffset(arrayOf(0f, 0.7f)),
+                    PropertyFactory.textAnchor(Property.TEXT_ANCHOR_TOP),
+                    PropertyFactory.textColor(if (isDark) "#FAF6F5" else "#1E1A1C"),
+                    PropertyFactory.textHaloColor(if (isDark) "#161416" else "#FFFFFF"),
+                    PropertyFactory.textHaloWidth(1.5f),
+                    PropertyFactory.textOptional(true),
+                ),
+            )
+        }
+
+        val peopleSrc = style.getSourceAs<GeoJsonSource>("lc_people_src")
+        if (peopleSrc != null) {
+            peopleSrc.setGeoJson(peopleJson)
+        } else {
+            style.addSource(GeoJsonSource("lc_people_src", peopleJson))
+            style.addLayer(
+                SymbolLayer("lc_people_layer", "lc_people_src").withProperties(
+                    PropertyFactory.iconImage(Expression.get("icon")),
+                    PropertyFactory.iconAnchor(Property.ICON_ANCHOR_BOTTOM),
+                    PropertyFactory.iconAllowOverlap(true),
+                    PropertyFactory.iconIgnorePlacement(true),
+                    PropertyFactory.textField(Expression.get("title")),
+                    PropertyFactory.textSize(11f),
+                    PropertyFactory.textOffset(arrayOf(0f, 0.55f)),
+                    PropertyFactory.textAnchor(Property.TEXT_ANCHOR_TOP),
+                    PropertyFactory.textColor(if (isDark) "#FAF6F5" else "#1E1A1C"),
+                    PropertyFactory.textHaloColor(if (isDark) "#161416" else "#FFFFFF"),
+                    PropertyFactory.textHaloWidth(1.5f),
+                ),
+            )
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, mapView) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> mapView.onStart()
+                Lifecycle.Event.ON_RESUME -> mapView.onResume()
+                Lifecycle.Event.ON_PAUSE -> mapView.onPause()
+                Lifecycle.Event.ON_STOP -> mapView.onStop()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        mapView.onStart()
+        mapView.onResume()
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            mapView.onPause()
+            mapView.onStop()
+            mapView.onDestroy()
+        }
+    }
+
+    val latestOnMapTapped by rememberUpdatedState(onMapTapped)
+
+    DisposableEffect(mapView) {
+        val listener = org.maplibre.android.maps.MapLibreMap.OnMapClickListener { latLng ->
+            latestOnMapTapped(latLng.latitude, latLng.longitude)
+            true
+        }
+        var attachedMap: org.maplibre.android.maps.MapLibreMap? = null
+        mapView.getMapAsync { map ->
+            attachedMap = map
+            map.addOnMapClickListener(listener)
+        }
+        onDispose {
+            runCatching { attachedMap?.removeOnMapClickListener(listener) }
+        }
+    }
+
+    LaunchedEffect(mapView, styleUrl) {
+        mapView.getMapAsync { map ->
+            map.setStyle(styleUrl) { style ->
+                runCatching {
+                    uploadPinBitmaps(style)
+                    applyGeoLayers(style)
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(mapView, styleUrl, myPinBmp, partnerPinBmp) {
+        mapView.getMapAsync { map ->
+            map.style?.let { style -> runCatching { uploadPinBitmaps(style) } }
+        }
+    }
+
+    LaunchedEffect(mapView, myLat, myLng, partnerLat, partnerLng, places, draftPin) {
+        mapView.getMapAsync { map ->
+            map.style?.let { style -> runCatching { applyGeoLayers(style) } }
+        }
+    }
+
+    LaunchedEffect(mapView, cameraFocusKey) {
+        mapView.getMapAsync { map ->
+            val target = LatLng(centerLat, centerLng)
+            val cam = CameraPosition.Builder().target(target).zoom(13.8).build()
+            map.animateCamera(CameraUpdateFactory.newCameraPosition(cam), 500)
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(276.dp)
+            .clip(RoundedCornerShape(LoveRadius.R24))
+            .border(1.dp, LoveTheme.colors.borderPrimary, RoundedCornerShape(LoveRadius.R24)),
+    ) {
+        AndroidView(factory = { mapView }, modifier = Modifier.fillMaxSize())
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(LoveSpacing.Space75)
+                .defaultMinSize(minWidth = LoveSpacing.MinTouchTarget, minHeight = LoveSpacing.MinTouchTarget)
+                .clip(RoundedCornerShape(LoveRadius.R16))
+                .background(LoveTheme.colors.surfacePrimary.copy(alpha = 0.92f))
+                .border(1.dp, LoveTheme.colors.borderPrimary, RoundedCornerShape(LoveRadius.R16))
+                .clickable { onRecenterClick() },
+        ) {
+            LoveIcon(iconRes = LoveIcons.Compass, contentDescription = "Recenter map", tint = LoveTheme.colors.textAccent, size = 18.dp)
+        }
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(LoveSpacing.Space75)
+                .clip(RoundedCornerShape(LoveRadius.Full))
+                .background(LoveTheme.colors.surfacePrimary.copy(alpha = 0.85f))
+                .padding(horizontal = LoveSpacing.Space75, vertical = LoveSpacing.Space25),
+        ) {
+            Text(text = "OpenFreeMap", style = LoveTheme.type.caption5, color = LoveTheme.colors.textSecondary)
+        }
+    }
+}
+
+/**
+ * Renders each partner's real in-app profile avatar photo into a crisp circular map pin with pointer tail!
+ */
+private fun buildAvatarPinBitmap(avatarPath: String, fallbackInitial: String, ringColor: Int): Bitmap {
+    val sizePx = 112
+    val tailH = 18
+    val out = Bitmap.createBitmap(sizePx, sizePx + tailH, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(out)
+    val cx = sizePx / 2f
+    val cy = sizePx / 2f
+    val outerR = sizePx / 2f - 4f
+
+    // Bottom pointer triangle
+    val tailPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = ringColor }
+    val tail = Path().apply {
+        moveTo(cx - 14f, sizePx - 12f)
+        lineTo(cx + 14f, sizePx - 12f)
+        lineTo(cx, (sizePx + tailH - 2).toFloat())
+        close()
+    }
+    canvas.drawPath(tail, tailPaint)
+
+    // Outer colored ring
+    val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = ringColor }
+    canvas.drawCircle(cx, cy, outerR, ringPaint)
+
+    // Inner dark surface backing
+    val innerR = outerR - 7f
+    val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = AndroidColor.parseColor("#1D191B") }
+    canvas.drawCircle(cx, cy, innerR, bgPaint)
+
+    val loaded = avatarPath.takeIf { it.isNotBlank() }?.let { path ->
+        val f = File(path)
+        if (f.exists()) runCatching { BitmapFactory.decodeFile(path) }.getOrNull() else null
+    }
+    if (loaded != null) {
+        val diam = (innerR * 2f).toInt().coerceAtLeast(1)
+        val circleBmp = Bitmap.createBitmap(diam, diam, Bitmap.Config.ARGB_8888)
+        val cc = Canvas(circleBmp)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        cc.drawCircle(diam / 2f, diam / 2f, diam / 2f, p)
+        p.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
+        val minSide = minOf(loaded.width, loaded.height)
+        val srcRect = Rect(
+            (loaded.width - minSide) / 2,
+            (loaded.height - minSide) / 2,
+            (loaded.width + minSide) / 2,
+            (loaded.height + minSide) / 2,
+        )
+        cc.drawBitmap(loaded, srcRect, RectF(0f, 0f, diam.toFloat(), diam.toFloat()), p)
+        loaded.recycle()
+        canvas.drawBitmap(circleBmp, cx - innerR, cy - innerR, null)
+        circleBmp.recycle()
+    } else {
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = AndroidColor.WHITE
+            textSize = 44f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+        }
+        val fm = textPaint.fontMetrics
+        val baseline = cy - (fm.ascent + fm.descent) / 2f
+        canvas.drawText(fallbackInitial.ifBlank { "❤" }, cx, baseline, textPaint)
+    }
+    return out
+}
+
+/**
+ * Crisp Google-Maps-style teardrop POI pin bitmap for visited & wishlist places.
+ */
+private fun buildPoiTeardropPinBitmap(pinColor: Int): Bitmap {
+    val w = 72
+    val h = 92
+    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bmp)
+    val cx = w / 2f
+    val cy = 32f
+    val r = 24f
+
+    val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = AndroidColor.WHITE }
+    val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = pinColor }
+    val tail = Path().apply {
+        moveTo(cx - r * 0.78f, cy + r * 0.55f)
+        lineTo(cx + r * 0.78f, cy + r * 0.55f)
+        lineTo(cx, h - 4f)
+        close()
+    }
+    canvas.drawPath(tail, borderPaint)
+    canvas.drawCircle(cx, cy, r + 3f, borderPaint)
+
+    val innerTail = Path().apply {
+        moveTo(cx - r * 0.68f, cy + r * 0.5f)
+        lineTo(cx + r * 0.68f, cy + r * 0.5f)
+        lineTo(cx, h - 9f)
+        close()
+    }
+    canvas.drawPath(innerTail, fillPaint)
+    canvas.drawCircle(cx, cy, r, fillPaint)
+    canvas.drawCircle(cx, cy, 8.5f, borderPaint)
+    return bmp
+}

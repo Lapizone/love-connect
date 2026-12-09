@@ -1,0 +1,120 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "app_releases": {
+      ".read": "auth != null",
+      ".write": false
+    },
+    "couple_members": {
+      "$coupleId": {
+        ".read": "auth != null && (auth.token.coupleId === $coupleId || data.child(auth.uid).val() === true)",
+        "$uid": {
+          ".write": false
+        }
+      }
+    },
+    "live": {
+      "$coupleId": {
+        ".read": "auth != null && (auth.token.coupleId === $coupleId || root.child('couple_members').child($coupleId).child(auth.uid).val() === true)",
+        "presence": {
+          "$uid": {
+            ".write": "auth != null && auth.uid === $uid && (auth.token.coupleId === $coupleId || root.child('couple_members').child($coupleId).child(auth.uid).val() === true)",
+            ".validate": "newData.hasChildren(['online', 'lastSeen']) && newData.child('online').isBoolean() && newData.child('lastSeen').isNumber()",
+            "online": { ".validate": "newData.isBoolean()" },
+            "lastSeen": { ".validate": "newData.isNumber()" },
+            "typingInChat": { ".validate": "newData.isBoolean()" },
+            "activeGameId": { ".validate": "newData.isString() && newData.val().length <= 64" },
+            "$other": { ".validate": false }
+          }
+        },
+        "location": {
+          "$uid": {
+            ".write": "auth != null && auth.uid === $uid && (auth.token.coupleId === $coupleId || root.child('couple_members').child($coupleId).child(auth.uid).val() === true)",
+            ".validate": "newData.hasChildren(['cipherPayload', 'updatedAt'])",
+            "cipherPayload": { ".validate": "newData.isString() && newData.val().length >= 16 && newData.val().length <= 4096" },
+            "updatedAt": { ".validate": "newData.isNumber()" },
+            "$other": { ".validate": false }
+          }
+        },
+        "pokes": {
+          ".indexOn": ["createdAt"],
+          "$pokeId": {
+            ".write": "auth != null && (auth.token.coupleId === $coupleId || root.child('couple_members').child($coupleId).child(auth.uid).val() === true) && ((!data.exists() && newData.child('senderUid').val() === auth.uid) || (!newData.exists() && data.child('senderUid').val() === auth.uid))",
+            ".validate": "newData.hasChildren(['senderUid', 'cipherPayload', 'createdAt'])",
+            "senderUid": { ".validate": "newData.isString() && newData.val() === auth.uid" },
+            "cipherPayload": { ".validate": "newData.isString() && newData.val().length >= 16 && newData.val().length <= 1024" },
+            "createdAt": { ".validate": "newData.isNumber()" },
+            "$other": { ".validate": false }
+          }
+        },
+        "games": {
+          "$sessionId": {
+            ".write": "auth != null && (auth.token.coupleId === $coupleId || root.child('couple_members').child($coupleId).child(auth.uid).val() === true)",
+            ".validate": "newData.hasChildren(['gameType', 'cipherPayload', 'updatedAt'])",
+            "gameType": { ".validate": "newData.isString() && newData.val().length >= 2 && newData.val().length <= 32" },
+            "cipherPayload": { ".validate": "newData.isString() && newData.val().length <= 8192" },
+            "updatedAt": { ".validate": "newData.isNumber()" },
+            "$other": { ".validate": false }
+          }
+        },
+        "calls": {
+          ".indexOn": ["updatedAt"],
+          "$callId": {
+            ".write": "auth != null && (auth.token.coupleId === $coupleId || root.child('couple_members').child($coupleId).child(auth.uid).val() === true) && !newData.exists() && (data.child('status').val() === 'ENDED' || data.child('status').val() === 'DECLINED')",
+            ".validate": "!newData.exists() || newData.hasChildren(['callerUid', 'callType', 'status', 'updatedAt'])",
+            "callerUid": {
+              ".write": "auth != null && (auth.token.coupleId === $coupleId || root.child('couple_members').child($coupleId).child(auth.uid).val() === true) && !data.exists() && newData.val() === auth.uid",
+              ".validate": "newData.isString() && newData.val().length <= 128 && (!data.exists() || newData.val() === data.val())"
+            },
+            "callType": {
+              ".write": "auth != null && (auth.token.coupleId === $coupleId || root.child('couple_members').child($coupleId).child(auth.uid).val() === true) && !data.exists() && newData.parent().child('callerUid').val() === auth.uid",
+              ".validate": "(newData.val() === 'VOICE' || newData.val() === 'VIDEO') && (!data.exists() || newData.val() === data.val())"
+            },
+            "status": {
+              ".write": "auth != null && (auth.token.coupleId === $coupleId || root.child('couple_members').child($coupleId).child(auth.uid).val() === true) && ((!data.exists() && newData.val() === 'RINGING') || (data.exists() && data.val() !== 'ENDED' && data.val() !== 'DECLINED' && (newData.val() === 'ANSWERED' || newData.val() === 'ENDED' || newData.val() === 'DECLINED')))",
+              ".validate": "newData.val() === 'RINGING' || newData.val() === 'ANSWERED' || newData.val() === 'ENDED' || newData.val() === 'DECLINED'"
+            },
+            "offerEnc": {
+              ".write": "auth != null && (auth.token.coupleId === $coupleId || root.child('couple_members').child($coupleId).child(auth.uid).val() === true) && !data.exists() && newData.parent().child('callerUid').val() === auth.uid",
+              ".validate": "newData.isString() && newData.val().length <= 16384 && (!data.exists() || newData.val() === data.val())"
+            },
+            "answerEnc": {
+              ".write": "auth != null && (auth.token.coupleId === $coupleId || root.child('couple_members').child($coupleId).child(auth.uid).val() === true) && !data.exists() && data.parent().child('callerUid').val() !== auth.uid",
+              ".validate": "newData.isString() && newData.val().length <= 16384 && (!data.exists() || newData.val() === data.val())"
+            },
+            "updatedAt": {
+              ".write": "auth != null && (auth.token.coupleId === $coupleId || root.child('couple_members').child($coupleId).child(auth.uid).val() === true)",
+              ".validate": "newData.isNumber()"
+            },
+            "candidates": {
+              "$uid": {
+                ".write": "auth != null && auth.uid === $uid && (auth.token.coupleId === $coupleId || root.child('couple_members').child($coupleId).child(auth.uid).val() === true)",
+                "$candId": {
+                  ".validate": "newData.isString() && newData.val().length <= 4096"
+                }
+              }
+            },
+            "$other": { ".validate": false }
+          }
+        },
+        "media_blobs": {
+          "$itemId": {
+            ".write": "auth != null && (auth.token.coupleId === $coupleId || root.child('couple_members').child($coupleId).child(auth.uid).val() === true) && (!newData.exists() || (!data.exists() && newData.child('ownerUid').val() === auth.uid))",
+            ".validate": "$itemId.matches(/^[A-Za-z0-9_-]{1,64}$/) && (!newData.exists() || newData.hasChildren(['ownerUid', 'totalChunks', 'chunks', 'createdAt']))",
+            "ownerUid": { ".validate": "newData.isString() && newData.val() === auth.uid" },
+            "totalChunks": { ".validate": "newData.isNumber() && newData.val() >= 1 && newData.val() <= 12 && newData.val() % 1 === 0" },
+            "chunks": {
+              "$idx": {
+                ".validate": "$idx.matches(/^c([0-9]|1[01])$/) && newData.isString() && newData.val().length <= 350000"
+              }
+            },
+            "createdAt": { ".validate": "newData.isNumber()" },
+            "$other": { ".validate": false }
+          }
+        },
+        "$other": { ".validate": false }
+      }
+    }
+  }
+}

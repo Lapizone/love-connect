@@ -1,0 +1,300 @@
+package com.loveconnect.core.network.push
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.media.AudioAttributes
+import android.media.RingtoneManager
+import android.net.Uri
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import com.loveconnect.core.common.model.PokePattern
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * Unified local & push notification dispatcher across dedicated Android notification channels.
+ * Honors discreet lockscreen privacy, custom notification sounds, and urgent pill alarms.
+ */
+class LoveNotificationManager(private val context: Context) {
+
+    companion object {
+        const val CHANNEL_CALLS = "love_connect_calls_v2"
+        const val CHANNEL_MESSAGES = "love_connect_messages_v2"
+        const val CHANNEL_POKES = "love_connect_pokes_v2"
+        const val CHANNEL_REMINDERS = "love_connect_reminders_v2"
+        const val CHANNEL_PARTNER_ACTIVITY = "love_connect_activity_v2"
+        const val CHANNEL_PILL_URGENT = "love_connect_pill_urgent_v1"
+        private const val NOTIF_ID_CALL = 7101
+        private const val NOTIF_ID_POKE = 7102
+        private const val NOTIF_ID_MESSAGE = 7103
+        private const val NOTIF_ID_REMINDER = 7104
+        private val activityIdCounter = AtomicInteger(7200)
+    }
+
+    private fun launchPendingIntent(route: String): PendingIntent? {
+        val launchIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)?.apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra("lc_route", route)
+        } ?: return null
+        return PendingIntent.getActivity(
+            context,
+            route.hashCode(),
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+
+    private fun soundKey(customSoundUri: String): String {
+        val trimmed = customSoundUri.trim()
+        if (trimmed.isEmpty()) return "default"
+        return (trimmed.hashCode().toUInt().toString(16)).take(8)
+    }
+
+    private fun resolveDynamicChannel(
+        manager: NotificationManager,
+        baseId: String,
+        displayName: String,
+        desc: String,
+        customSoundUri: String,
+    ): String {
+        val key = soundKey(customSoundUri)
+        val channelId = if (key == "default") baseId else "${baseId}_$key"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val uri = customSoundUri.takeIf { it.isNotBlank() }?.let { runCatching { Uri.parse(it) }.getOrNull() }
+                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+            val notifAttrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+            if (manager.getNotificationChannel(channelId) == null) {
+                manager.createNotificationChannel(
+                    NotificationChannel(channelId, displayName, NotificationManager.IMPORTANCE_HIGH).apply {
+                        description = desc
+                        enableVibration(true)
+                        setSound(uri, notifAttrs)
+                    },
+                )
+            }
+            // Clean up obsolete custom sound channels that no longer have active unread notifications
+            runCatching {
+                val activeChannelIds = manager.activeNotifications.mapNotNull { it.notification?.channelId }.toSet()
+                manager.notificationChannels
+                    .filter { it.id.startsWith("${baseId}_") && it.id != channelId && it.id !in activeChannelIds }
+                    .forEach { manager.deleteNotificationChannel(it.id) }
+            }
+        }
+        return channelId
+    }
+
+    private fun ensureChannels(manager: NotificationManager, customNotifUri: Uri? = null) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val ringAttrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
+        val notifAttrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
+        val alarmAttrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_ALARM)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
+
+        manager.createNotificationChannel(
+            NotificationChannel(CHANNEL_CALLS, "Partner Calls", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "Incoming voice and video calls from your partner"
+                enableVibration(true)
+                setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE), ringAttrs)
+            },
+        )
+        manager.createNotificationChannel(
+            NotificationChannel(CHANNEL_MESSAGES, "Chat Messages", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "Messages, photos, GIFs, and reactions from your partner"
+                enableVibration(true)
+                if (customNotifUri != null) setSound(customNotifUri, notifAttrs)
+            },
+        )
+        manager.createNotificationChannel(
+            NotificationChannel(CHANNEL_POKES, "Heartbeats & Pokes", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "Heartbeat pulses, warm squeezes, and pokes"
+                enableVibration(true)
+                if (customNotifUri != null) setSound(customNotifUri, notifAttrs)
+            },
+        )
+        manager.createNotificationChannel(
+            NotificationChannel(CHANNEL_PARTNER_ACTIVITY, "Partner Updates", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "Notes, tasks, calendar plans, places, widgets, moods, and shared themes"
+                enableVibration(true)
+                if (customNotifUri != null) setSound(customNotifUri, notifAttrs)
+            },
+        )
+        manager.createNotificationChannel(
+            NotificationChannel(CHANNEL_REMINDERS, "Reminders & Milestones", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                description = "Daily pills, monthsaries, and shared reminders"
+            },
+        )
+        manager.createNotificationChannel(
+            NotificationChannel(CHANNEL_PILL_URGENT, "Urgent Pill Alarm", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "Priority persistent alarm reminder for daily birth-control pill intake"
+                enableVibration(true)
+                vibrationPattern = longArrayOf(0, 450, 220, 450, 220, 600)
+                setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM), alarmAttrs)
+                setBypassDnd(true)
+            },
+        )
+    }
+
+    fun playCustomNotificationChimeIfNeeded(customUriStr: String) {
+        if (customUriStr.isBlank()) return
+        runCatching {
+            val uri = Uri.parse(customUriStr)
+            RingtoneManager.getRingtone(context, uri)?.play()
+        }
+    }
+
+    fun notifyIncomingCall(partnerName: String, isVideo: Boolean, discreet: Boolean = true, silent: Boolean = false) {
+        runCatching {
+            val manager = context.getSystemService(NotificationManager::class.java) ?: return
+            ensureChannels(manager)
+            val pi = launchPendingIntent("home")
+            val title = if (discreet) "Love Connect" else if (isVideo) "Incoming video call" else "Incoming voice call"
+            val body = if (discreet) "Incoming call · Tap to open" else "$partnerName is calling you · Tap to answer"
+            val notif = NotificationCompat.Builder(context, CHANNEL_CALLS)
+                .setSmallIcon(android.R.drawable.sym_action_call)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setPriority(NotificationCompat.PRIORITY_MAX)
+                .setCategory(NotificationCompat.CATEGORY_CALL)
+                .setVisibility(if (discreet) NotificationCompat.VISIBILITY_PRIVATE else NotificationCompat.VISIBILITY_PUBLIC)
+                .setSilent(silent)
+                .setAutoCancel(true)
+                .setOngoing(true)
+                .apply {
+                    if (pi != null) {
+                        setContentIntent(pi)
+                        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE || manager.canUseFullScreenIntent()) {
+                            setFullScreenIntent(pi, true)
+                        }
+                    }
+                }
+                .build()
+            manager.notify(NOTIF_ID_CALL, notif)
+        }
+    }
+
+    fun cancelIncomingCallNotification() {
+        runCatching {
+            context.getSystemService(NotificationManager::class.java)?.cancel(NOTIF_ID_CALL)
+        }
+    }
+
+    fun notifyPoke(partnerName: String, pattern: PokePattern, whisper: String, discreet: Boolean, customSoundUri: String = "") {
+        runCatching {
+            val manager = context.getSystemService(NotificationManager::class.java) ?: return
+            val channelId = resolveDynamicChannel(
+                manager = manager,
+                baseId = CHANNEL_POKES,
+                displayName = "Heartbeats & Pokes",
+                desc = "Heartbeat pulses, warm squeezes, and pokes",
+                customSoundUri = customSoundUri,
+            )
+            val pi = launchPendingIntent("home")
+            val title = if (discreet) "Love Connect" else "${pattern.label} from $partnerName"
+            val body = when {
+                discreet -> "New pulse from your partner"
+                whisper.isNotBlank() -> "$partnerName: \"$whisper\""
+                else -> "${pattern.subtitle} · Tap to respond"
+            }
+            val notif = NotificationCompat.Builder(context, channelId)
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setVisibility(if (discreet) NotificationCompat.VISIBILITY_PRIVATE else NotificationCompat.VISIBILITY_PUBLIC)
+                .setAutoCancel(true)
+                .apply { if (pi != null) setContentIntent(pi) }
+                .build()
+            manager.notify(NOTIF_ID_POKE, notif)
+        }
+    }
+
+    fun notifyChatMessage(partnerName: String, preview: String, discreet: Boolean, customSoundUri: String = "") {
+        runCatching {
+            val manager = context.getSystemService(NotificationManager::class.java) ?: return
+            val channelId = resolveDynamicChannel(
+                manager = manager,
+                baseId = CHANNEL_MESSAGES,
+                displayName = "Chat Messages",
+                desc = "Messages, photos, GIFs, and reactions from your partner",
+                customSoundUri = customSoundUri,
+            )
+            val pi = launchPendingIntent("chat")
+            val notif = NotificationCompat.Builder(context, channelId)
+                .setSmallIcon(android.R.drawable.sym_action_chat)
+                .setContentTitle(if (discreet) "Love Connect" else partnerName)
+                .setContentText(if (discreet) "New message from your partner" else preview.take(120))
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setVisibility(if (discreet) NotificationCompat.VISIBILITY_PRIVATE else NotificationCompat.VISIBILITY_PUBLIC)
+                .setAutoCancel(true)
+                .apply { if (pi != null) setContentIntent(pi) }
+                .build()
+            manager.notify(NOTIF_ID_MESSAGE, notif)
+        }
+    }
+
+    /**
+     * Dispatches live notifications for ALL partner actions (notes, tasks, calendar plans, places,
+     * pill intakes, widget photos, shared wallpapers, moods, coupons, daily Qs).
+     */
+    fun notifyPartnerActivity(
+        title: String,
+        body: String,
+        route: String = "home",
+        discreet: Boolean = false,
+        customSoundUri: String = "",
+    ) {
+        runCatching {
+            val manager = context.getSystemService(NotificationManager::class.java) ?: return
+            val channelId = resolveDynamicChannel(
+                manager = manager,
+                baseId = CHANNEL_PARTNER_ACTIVITY,
+                displayName = "Partner Updates",
+                desc = "Notes, tasks, calendar plans, places, widgets, moods, and shared themes",
+                customSoundUri = customSoundUri,
+            )
+            val pi = launchPendingIntent(route)
+            val notif = NotificationCompat.Builder(context, channelId)
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentTitle(if (discreet) "Love Connect" else title)
+                .setContentText(if (discreet) "New update in your shared space" else body.take(140))
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setVisibility(if (discreet) NotificationCompat.VISIBILITY_PRIVATE else NotificationCompat.VISIBILITY_PUBLIC)
+                .setAutoCancel(true)
+                .apply { if (pi != null) setContentIntent(pi) }
+                .build()
+            val nid = 7200 + (activityIdCounter.incrementAndGet() % 30)
+            manager.notify(nid, notif)
+        }
+    }
+
+    fun notifyReminder(title: String, body: String, route: String = "home", discreet: Boolean = true) {
+        runCatching {
+            val manager = context.getSystemService(NotificationManager::class.java) ?: return
+            ensureChannels(manager)
+            val pi = launchPendingIntent(route)
+            val notif = NotificationCompat.Builder(context, CHANNEL_REMINDERS)
+                .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+                .setContentTitle(if (discreet) "Love Connect" else title)
+                .setContentText(if (discreet) "Private reminder · Tap to open" else body)
+                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                .setVisibility(if (discreet) NotificationCompat.VISIBILITY_PRIVATE else NotificationCompat.VISIBILITY_PUBLIC)
+                .setAutoCancel(true)
+                .apply { if (pi != null) setContentIntent(pi) }
+                .build()
+            manager.notify(NOTIF_ID_REMINDER, notif)
+        }
+    }
+}
