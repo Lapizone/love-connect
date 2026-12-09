@@ -42,12 +42,14 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -142,7 +144,14 @@ fun HealthScreen(
     val pillSchedule by repository.pillScheduleFlow.collectAsStateWithLifecycle(initialValue = null)
     val pillIntakes by repository.pillIntakesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
 
-    val today = remember { LocalDate.now() }
+    var dayTick by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(60_000L)
+            dayTick++
+        }
+    }
+    val today = remember(dayTick) { LocalDate.now() }
     var selectedDate by remember { mutableStateOf(today) }
     val selectedIso = selectedDate.toString()
     val logsByDate = remember(healthLogs) { healthLogs.associateBy { it.dateIso } }
@@ -577,6 +586,33 @@ fun HealthScreen(
 
                 Spacer(modifier = Modifier.height(LoveSpacing.Space100))
 
+                // Clear header line showing BOTH real calendar date AND pill slot number (so Dec 10 never looks like Dec 11!)
+                val todayPackSlot = remember(packStart, today) {
+                    val diff = java.time.temporal.ChronoUnit.DAYS.between(packStart, today).toInt() + 1
+                    if (diff in 1..28) diff else null
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = buildString {
+                            append("Today: ")
+                            append(today.format(SHORT_DATE_FMT))
+                            if (todayPackSlot != null) append(" · Pill #$todayPackSlot")
+                        },
+                        style = LoveTheme.type.caption4,
+                        color = colors.textAccent,
+                    )
+                    Text(
+                        text = "Synced · ${profile.partnerName} sees live",
+                        style = LoveTheme.type.caption5,
+                        color = colors.success,
+                    )
+                }
+                Spacer(modifier = Modifier.height(LoveSpacing.Space75))
+
                 // Weekday alignment row matching the physical blister pack
                 Row(modifier = Modifier.fillMaxWidth()) {
                     for (col in 0 until 7) {
@@ -680,13 +716,13 @@ fun HealthScreen(
                                         text = when {
                                             taken -> "✓"
                                             isMissed -> "!"
-                                            else -> "${index + 1}"
+                                            else -> "${pillDate.dayOfMonth}"
                                         },
                                         style = LoveTheme.type.monoCaption,
                                         color = when {
                                             taken -> colors.textOnPill
                                             isMissed -> colors.error
-                                            isTodaySlot -> colors.textPrimary
+                                            isTodaySlot -> colors.textAccent
                                             else -> colors.textSecondary
                                         },
                                     )

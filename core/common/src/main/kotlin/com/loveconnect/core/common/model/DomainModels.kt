@@ -184,10 +184,16 @@ enum class SfxSoundPack(val label: String) {
 @Serializable
 enum class PhotoFilterPreset(val id: String, val label: String) {
     NORMAL("normal", "Natural"),
-    WARM_FILM("warm_film", "Warm film"),
-    ROSY_GLOW("rosy_glow", "Rosy glow"),
+    HEART_BOKEH("heart_bokeh", "Heart Bokeh"),
+    RETRO_VHS("retro_vhs", "Retro VHS"),
+    POLAROID("polaroid", "Polaroid"),
+    KODAK_35MM("kodak_35mm", "35mm Film"),
+    SOFT_DREAMY("soft_dreamy", "Dreamy Glow"),
+    STARBURST("starburst", "Starburst"),
+    COMIC_SKETCH("comic_sketch", "Sketch"),
+    ROSY_GLOW("rosy_glow", "Rosy Glow"),
     GOLDEN_HOUR("golden_hour", "Golden"),
-    SOFT_DREAMY("soft_dreamy", "Dreamy"),
-    VINTAGE_BW("vintage_bw", "B&W film"),
+    WARM_FILM("warm_film", "Warm Film"),
+    VINTAGE_BW("vintage_bw", "Noir B&W"),
     COOL_NIGHT("cool_night", "Moonlit"),
 }

@@ -835,6 +835,42 @@ class FirebaseCoupleSyncEngine(
         }
     }
 
+    // --- Live Chat Typing Presence (/live/{coupleId}/presence/{uid}) ---
+
+    suspend fun pushChatTyping(isTyping: Boolean) {
+        if (!isFirebaseConfigured) return
+        val material = keyStore.loadPairedMaterial() ?: return
+        val uid = currentUid ?: return
+        runCatching {
+            rtdbInstance().getReference("live/${material.coupleId}/presence/$uid").updateChildren(
+                mapOf(
+                    "online" to true,
+                    "lastSeen" to System.currentTimeMillis(),
+                    "typingInChat" to isTyping,
+                ),
+            ).await()
+        }
+    }
+
+    fun observePartnerTyping(partnerUid: String): Flow<Boolean> {
+        if (!isFirebaseConfigured || partnerUid.isBlank()) return emptyFlow()
+        val material = keyStore.loadPairedMaterial() ?: return emptyFlow()
+        val ref = rtdbInstance().getReference("live/${material.coupleId}/presence/$partnerUid")
+        return callbackFlow {
+            val listener = object : ValueEventListener {
+                override fun onDataChange(snapshot: DataSnapshot) {
+                    val typing = snapshot.child("typingInChat").getValue(Boolean::class.java) ?: false
+                    val lastSeen = snapshot.child("lastSeen").getValue(Long::class.java) ?: 0L
+                    val fresh = (System.currentTimeMillis() - lastSeen) in -30_000L..18_000L
+                    trySend(typing && fresh)
+                }
+                override fun onCancelled(error: DatabaseError) = Unit
+            }
+            ref.addValueEventListener(listener)
+            awaitClose { ref.removeEventListener(listener) }
+        }
+    }
+
     // --- Live E2EE Co-op Mini-Game Sync (/live/{coupleId}/games/{gameType}) ---
 
     suspend fun pushGameState(gameType: String, stateJson: String) {

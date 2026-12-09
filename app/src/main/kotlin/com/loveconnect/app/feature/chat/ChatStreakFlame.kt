@@ -14,11 +14,13 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -26,6 +28,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -37,10 +40,16 @@ import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -73,7 +82,93 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 /**
- * Compact TikTok-style animated streak pill for the Chat header.
+ * Draggable floating TikTok-style streak flame mounted ONLY inside ChatScreen (so it never clutters
+ * the Chat top bar or truncates your partner's name, and snaps cleanly to left/right edge!).
+ */
+@Composable
+fun FloatingChatStreakFlame(
+    streakState: ChatStreakState,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val density = LocalDensity.current
+    var dockedRight by remember { mutableStateOf(true) }
+    var yFraction by remember { mutableFloatStateOf(0.02f) }
+    var isDragging by remember { mutableStateOf(false) }
+    var dragDx by remember { mutableFloatStateOf(0f) }
+    var dragDy by remember { mutableFloatStateOf(0f) }
+
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val wPx = constraints.maxWidth.toFloat()
+        val hPx = constraints.maxHeight.toFloat()
+        val pillW = with(density) { 68.dp.toPx() }
+        val pillH = with(density) { 42.dp.toPx() }
+        val pad = with(density) { 10.dp.toPx() }
+        val minY = pad
+        val maxY = (hPx - pillH - with(density) { 72.dp.toPx() }).coerceAtLeast(minY)
+
+        val targetX = if (dockedRight) (wPx - pillW - pad).coerceAtLeast(pad) else pad
+        val targetY = minY + yFraction * (maxY - minY).coerceAtLeast(0f)
+
+        val curTargetX by rememberUpdatedState(targetX)
+        val curTargetY by rememberUpdatedState(targetY)
+        val curW by rememberUpdatedState(wPx)
+        val curMinY by rememberUpdatedState(minY)
+        val curMaxY by rememberUpdatedState(maxY)
+
+        val animX by animateFloatAsState(
+            targetValue = if (isDragging) (targetX + dragDx).coerceIn(0f, (wPx - pillW).coerceAtLeast(0f)) else targetX,
+            animationSpec = if (isDragging) tween(0) else spring(Spring.DampingRatioLowBouncy, Spring.StiffnessMediumLow),
+            label = "streak_float_x",
+        )
+        val animY by animateFloatAsState(
+            targetValue = if (isDragging) (targetY + dragDy).coerceIn(minY, maxY) else targetY,
+            animationSpec = if (isDragging) tween(0) else spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMediumLow),
+            label = "streak_float_y",
+        )
+
+        Box(
+            modifier = Modifier
+                .offset { IntOffset(animX.roundToInt(), animY.roundToInt()) }
+                .pointerInput(Unit) {
+                    detectDragGestures(
+                        onDragStart = {
+                            isDragging = true
+                            dragDx = 0f
+                            dragDy = 0f
+                        },
+                        onDragEnd = {
+                            val finalX = curTargetX + dragDx
+                            val finalY = (curTargetY + dragDy).coerceIn(curMinY, curMaxY)
+                            dockedRight = (finalX + pillW * 0.5f) >= curW * 0.5f
+                            yFraction = if (curMaxY > curMinY) ((finalY - curMinY) / (curMaxY - curMinY)).coerceIn(0f, 1f) else 0.02f
+                            isDragging = false
+                            dragDx = 0f
+                            dragDy = 0f
+                        },
+                        onDragCancel = {
+                            isDragging = false
+                            dragDx = 0f
+                            dragDy = 0f
+                        },
+                        onDrag = { change, amount ->
+                            change.consume()
+                            dragDx += amount.x
+                            dragDy += amount.y
+                        },
+                    )
+                },
+        ) {
+            ChatStreakFlameBadge(
+                streakState = streakState,
+                onClick = onClick,
+            )
+        }
+    }
+}
+
+/**
+ * Compact TikTok-style animated streak pill.
  * Flame dynamically scales up and shifts palette/ornamentation as relationship streak milestones grow.
  */
 @Composable

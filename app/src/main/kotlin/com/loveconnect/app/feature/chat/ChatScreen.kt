@@ -12,8 +12,12 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -183,8 +187,12 @@ fun ChatScreen(
     val profile by repository.profileFlow.collectAsStateWithLifecycle(initialValue = com.loveconnect.core.database.prefs.CoupleProfilePrefs())
     val messages by repository.messagesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val streakState by repository.chatStreakFlow.collectAsStateWithLifecycle(initialValue = ChatStreakState())
+    val partnerTyping by repository.partnerTypingInChat.collectAsStateWithLifecycle()
+    val partnerReceipt by repository.partnerChatReceipt.collectAsStateWithLifecycle()
     val vaultItems by repository.vaultAllFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val vaultById = remember(vaultItems) { vaultItems.associateBy { it.id } }
+
+    val lastMyMessageId = remember(messages) { messages.lastOrNull { it.isFromMe }?.id }
 
     // Build WhatsApp-style calendar day divider list (refreshes automatically past midnight!)
     var minuteTick by remember { mutableIntStateOf(0) }
@@ -215,6 +223,21 @@ fun ChatScreen(
     }
 
     val composerState = rememberTextFieldState()
+
+    // Broadcast real-time typing status to partner when composer has text (auto-clears after 3.5s idle or screen exit)
+    val currentDraftText = composerState.text.toString()
+    LaunchedEffect(currentDraftText) {
+        if (currentDraftText.isNotBlank()) {
+            repository.setMyChatTyping(true)
+            delay(3_500L)
+            repository.setMyChatTyping(false)
+        } else {
+            repository.setMyChatTyping(false)
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose { repository.setMyChatTyping(false) }
+    }
     var viewOnceEnabled by remember { mutableStateOf(false) }
     var showGifTray by remember { mutableStateOf(false) }
     var showStreakSheet by remember { mutableStateOf(false) }
@@ -520,14 +543,6 @@ fun ChatScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(LoveSpacing.Space50),
                     ) {
-                        ChatStreakFlameBadge(
-                            streakState = streakState,
-                            onClick = {
-                                tapFeedback()
-                                repository.sfx.playStreakSpark()
-                                showStreakSheet = true
-                            },
-                        )
                         SpringRoundIconBtn(
                             iconRes = LoveIcons.Phone,
                             contentDescription = "Voice call",
@@ -591,11 +606,22 @@ fun ChatScreen(
                                     }
                                     is ChatTimelineItem.Bubble -> {
                                         val msg = entry.message
+                                        val receiptStatus = when {
+                                            !msg.isFromMe -> null
+                                            partnerReceipt.lastSeenEpochMs >= msg.createdAtEpochMs && partnerReceipt.lastSeenEpochMs > 0L -> ChatDeliveryState.SEEN
+                                            partnerReceipt.lastDeliveredEpochMs >= msg.createdAtEpochMs && partnerReceipt.lastDeliveredEpochMs > 0L -> ChatDeliveryState.DELIVERED
+                                            msg.isSynced -> ChatDeliveryState.SENT
+                                            else -> ChatDeliveryState.SENDING
+                                        }
                                         ChatBubbleItem(
                                             message = msg,
                                             syncedVaultItem = msg.vaultItemId?.let { vaultById[it] },
                                             repository = repository,
                                             use24Hour = use24Hour,
+                                            partnerName = profile.partnerName,
+                                            partnerAvatarBmp = partnerBmp,
+                                            deliveryState = receiptStatus,
+                                            isLatestOutgoing = msg.id == lastMyMessageId,
                                             showReactionPicker = reactingMessageId == msg.id,
                                             showFullTimestamp = expandedTimestampMessageId == msg.id,
                                             onTapToggleTimestamp = {
@@ -632,7 +658,25 @@ fun ChatScreen(
                                     }
                                 }
                             }
+                            if (partnerTyping) {
+                                item(key = "partner_typing_indicator") {
+                                    PartnerTypingHeartsBubble(
+                                        partnerName = profile.partnerName,
+                                        partnerAvatarBmp = partnerBmp,
+                                    )
+                                }
+                            }
                         }
+
+                        // Floating Draggable TikTok-Style Streak Flame (Chat page ONLY, keeps top header uncluttered!)
+                        FloatingChatStreakFlame(
+                            streakState = streakState,
+                            onClick = {
+                                tapFeedback()
+                                repository.sfx.playStreakSpark()
+                                showStreakSheet = true
+                            },
+                        )
 
                         // Floating Scroll-to-Latest Arrow-Down Button (lights up with glow + unread badge when partner texts while you're scrolled up!)
                         androidx.compose.animation.AnimatedVisibility(
@@ -1350,6 +1394,87 @@ private fun ChatDayDividerPill(label: String) {
     }
 }
 
+private enum class ChatDeliveryState {
+    SENDING,
+    SENT,
+    DELIVERED,
+    SEEN,
+}
+
+@Composable
+private fun PartnerTypingHeartsBubble(
+    partnerName: String,
+    partnerAvatarBmp: ImageBitmap?,
+) {
+    val colors = LoveTheme.colors
+    val reducedMotion = LoveTheme.reducedMotion
+    val phase = if (reducedMotion) {
+        0f
+    } else {
+        val inf = rememberInfiniteTransition(label = "typing_hearts_wave")
+        inf.animateFloat(
+            initialValue = 0f,
+            targetValue = (2.0 * kotlin.math.PI).toFloat(),
+            animationSpec = infiniteRepeatable(tween(1100, easing = FastOutSlowInEasing), RepeatMode.Restart),
+            label = "typing_phase",
+        ).value
+    }
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp),
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(28.dp)
+                .clip(CircleShape)
+                .background(colors.surfaceSecondary)
+                .border(1.dp, colors.actionPrimary, CircleShape),
+        ) {
+            if (partnerAvatarBmp != null) {
+                Image(bitmap = partnerAvatarBmp, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            } else {
+                Text(text = partnerName.take(1).uppercase(), style = LoveTheme.type.caption5, color = colors.textAccent)
+            }
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier
+                .clip(RoundedCornerShape(LoveRadius.Full))
+                .background(colors.surfacePrimary.copy(alpha = 0.94f))
+                .border(1.dp, colors.borderAction.copy(alpha = 0.65f), RoundedCornerShape(LoveRadius.Full))
+                .padding(horizontal = 12.dp, vertical = 7.dp),
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
+                for (i in 0 until 3) {
+                    val bounce = if (reducedMotion) 0f else sin((phase - i * 0.9f).toDouble()).toFloat()
+                    Text(
+                        text = if (i == 1) "♥" else "♡",
+                        fontSize = 13.sp,
+                        color = colors.actionPrimary,
+                        modifier = Modifier.graphicsLayer {
+                            translationY = -bounce * 4.dp.toPx()
+                            val s = 0.92f + bounce.coerceAtLeast(0f) * 0.24f
+                            scaleX = s
+                            scaleY = s
+                        },
+                    )
+                }
+            }
+            Text(
+                text = "$partnerName is writing...",
+                style = LoveTheme.type.caption5,
+                color = colors.textSecondary,
+            )
+        }
+    }
+}
+
 @kotlin.OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ChatBubbleItem(
@@ -1357,6 +1482,10 @@ private fun ChatBubbleItem(
     syncedVaultItem: VaultItemEntity?,
     repository: LoveRepository,
     use24Hour: Boolean,
+    partnerName: String,
+    partnerAvatarBmp: ImageBitmap?,
+    deliveryState: ChatDeliveryState?,
+    isLatestOutgoing: Boolean,
     showReactionPicker: Boolean,
     showFullTimestamp: Boolean,
     onTapToggleTimestamp: () -> Unit,
@@ -1555,18 +1684,62 @@ private fun ChatBubbleItem(
                 }
 
                 Spacer(modifier = Modifier.height(LoveSpacing.Space50))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier
+                val timestampRowModifier = if (isMedia || (isEncryptedGif && message.viewOnce)) {
+                    Modifier
                         .fillMaxWidth()
-                        .clickable(
+                        .combinedClickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
                             onClick = onTapToggleTimestamp,
-                        ),
+                            onLongClick = onLongPressOpenPicker,
+                        )
+                } else {
+                    Modifier.fillMaxWidth()
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = timestampRowModifier,
                 ) {
-                    Text(text = timeStr, style = LoveTheme.type.monoCaption, color = colors.textTertiary)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(text = timeStr, style = LoveTheme.type.monoCaption, color = colors.textTertiary)
+                        if (deliveryState != null) {
+                            val seenPop by animateFloatAsState(
+                                targetValue = if (deliveryState == ChatDeliveryState.SEEN && !reducedMotion) 1.08f else 1f,
+                                animationSpec = if (reducedMotion) tween(0) else spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium),
+                                label = "receipt_pop_${message.id}",
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                modifier = Modifier.graphicsLayer { scaleX = seenPop; scaleY = seenPop },
+                            ) {
+                                when (deliveryState) {
+                                    ChatDeliveryState.SENDING -> Text(text = "· sending", style = LoveTheme.type.caption5, color = colors.textTertiary)
+                                    ChatDeliveryState.SENT -> Text(text = "♡ sent", style = LoveTheme.type.caption5, color = colors.textTertiary)
+                                    ChatDeliveryState.DELIVERED -> Text(text = "✦ delivered", style = LoveTheme.type.caption5, color = colors.textSecondary)
+                                    ChatDeliveryState.SEEN -> {
+                                        if (isLatestOutgoing && partnerAvatarBmp != null) {
+                                            Image(
+                                                bitmap = partnerAvatarBmp,
+                                                contentDescription = "Seen by $partnerName",
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier
+                                                    .size(14.dp)
+                                                    .clip(CircleShape)
+                                                    .border(1.dp, colors.actionPrimary, CircleShape),
+                                            )
+                                        }
+                                        Text(
+                                            text = if (isLatestOutgoing) "♥ seen" else "♥",
+                                            style = LoveTheme.type.caption5,
+                                            color = colors.textAccent,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                     AnimatedVisibility(
                         visible = !message.reaction.isNullOrBlank(),
                         enter = if (reducedMotion) fadeIn(tween(0)) else scaleIn(
@@ -1581,6 +1754,12 @@ private fun ChatBubbleItem(
                                 .clip(RoundedCornerShape(LoveRadius.Full))
                                 .background(colors.surfaceSecondary)
                                 .border(1.dp, colors.borderAction, RoundedCornerShape(LoveRadius.Full))
+                                .combinedClickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    onClick = onLongPressOpenPicker,
+                                    onLongClick = onLongPressOpenPicker,
+                                )
                                 .padding(horizontal = LoveSpacing.Space75, vertical = 2.dp),
                         ) {
                             Text(
@@ -1593,14 +1772,21 @@ private fun ChatBubbleItem(
             }
         }
 
-        // Animated full date & time details revealed on tapping a message bubble
+        // Animated full date & time + receipt details revealed on tapping a message bubble
         AnimatedVisibility(
             visible = showFullTimestamp && fullDateTimeStr.isNotBlank(),
             enter = expandVertically(tween(170)) + fadeIn(tween(160)),
             exit = shrinkVertically(tween(140)) + fadeOut(tween(120)),
         ) {
+            val receiptSuffix = when (deliveryState) {
+                ChatDeliveryState.SEEN -> " · Seen by $partnerName"
+                ChatDeliveryState.DELIVERED -> " · Delivered"
+                ChatDeliveryState.SENT -> " · Sent"
+                ChatDeliveryState.SENDING -> " · Sending"
+                null -> ""
+            }
             Text(
-                text = "Sent $fullDateTimeStr",
+                text = "Sent $fullDateTimeStr$receiptSuffix",
                 style = LoveTheme.type.caption5,
                 color = colors.textTertiary,
                 modifier = Modifier.padding(top = 4.dp, start = 8.dp, end = 8.dp),

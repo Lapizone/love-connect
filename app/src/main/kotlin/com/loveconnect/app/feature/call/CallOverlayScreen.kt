@@ -3,6 +3,13 @@ package com.loveconnect.app.feature.call
 import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
+import android.graphics.Outline
+import android.graphics.drawable.GradientDrawable
+import android.view.View
+import android.view.ViewOutlineProvider
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Dp
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.RepeatMode
@@ -339,7 +346,7 @@ private fun FullScreenCallSurface(
             }
         }
 
-        // Local Self-Preview PiP (in Video Calls when camera enabled)
+        // Local Self-Preview PiP (in Video Calls when camera enabled — hardware-clipped inside rounded border!)
         if (state.callType == CallType.VIDEO && state.isVideoEnabled && state.status != CallStatus.RINGING_INCOMING) {
             Box(
                 modifier = Modifier
@@ -349,12 +356,15 @@ private fun FullScreenCallSurface(
                     .size(width = 112.dp, height = 156.dp)
                     .clip(RoundedCornerShape(LoveRadius.R16))
                     .background(Color(0xFF1D1A1C))
-                    .border(1.dp, colors.borderPrimary, RoundedCornerShape(LoveRadius.R16)),
+                    .border(1.5.dp, colors.borderAction, RoundedCornerShape(LoveRadius.R16))
+                    .padding(1.5.dp),
             ) {
                 WebRtcSurfaceView(
                     eglContext = repository.callManager.sharedEglContext(),
                     mirror = state.isFrontCamera,
                     zOrderMediaOverlay = true,
+                    cornerRadius = LoveRadius.R16 - 1.5.dp,
+                    borderColorArgb = colors.borderAction.toArgb(),
                     onAttach = { repository.callManager.attachLocalRenderer(it) },
                     onDetach = { repository.callManager.attachLocalRenderer(null) },
                     modifier = Modifier.fillMaxSize(),
@@ -655,10 +665,15 @@ private fun WebRtcSurfaceView(
     eglContext: org.webrtc.EglBase.Context,
     mirror: Boolean,
     zOrderMediaOverlay: Boolean = false,
+    cornerRadius: Dp = 0.dp,
+    borderColorArgb: Int = 0,
     onAttach: (SurfaceViewRenderer) -> Unit,
     onDetach: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val density = LocalDensity.current
+    val radiusPx = with(density) { cornerRadius.toPx() }
+    val strokePx = with(density) { 1.5.dp.toPx().toInt().coerceAtLeast(1) }
     var rendererRef by remember { mutableStateOf<SurfaceViewRenderer?>(null) }
     DisposableEffect(Unit) {
         onDispose {
@@ -675,6 +690,22 @@ private fun WebRtcSurfaceView(
                 setMirror(mirror)
                 setZOrderMediaOverlay(zOrderMediaOverlay)
                 setEnableHardwareScaler(true)
+                if (radiusPx > 0f) {
+                    outlineProvider = object : ViewOutlineProvider() {
+                        override fun getOutline(view: View, outline: Outline) {
+                            outline.setRoundRect(0, 0, view.width, view.height, radiusPx)
+                        }
+                    }
+                    clipToOutline = true
+                    if (borderColorArgb != 0) {
+                        foreground = GradientDrawable().apply {
+                            shape = GradientDrawable.RECTANGLE
+                            this.cornerRadius = radiusPx
+                            setColor(android.graphics.Color.TRANSPARENT)
+                            setStroke(strokePx, borderColorArgb)
+                        }
+                    }
+                }
                 rendererRef = this
                 onAttach(this)
             }

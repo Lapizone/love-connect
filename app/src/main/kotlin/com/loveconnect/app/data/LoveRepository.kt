@@ -34,6 +34,7 @@ import com.loveconnect.core.common.model.SurfaceWallpaperConfig
 import com.loveconnect.core.common.model.VaultScope
 import com.loveconnect.core.common.pet.CouplePetEngine
 import com.loveconnect.core.common.pet.CouplePetState
+import com.loveconnect.core.common.pet.PetTreat
 import com.loveconnect.core.common.pet.PetTrick
 import com.loveconnect.core.common.streak.ChatStreakEngine
 import com.loveconnect.core.common.streak.ChatStreakState
@@ -141,6 +142,30 @@ data class PetPulseEvent(
     val trigger: String,
     val customLine: String? = null,
     val animAction: String = "hop", // hop, bark, treat, rub, spin, celebrate
+)
+
+data class PartnerChatReceiptState(
+    val lastDeliveredEpochMs: Long = 0L,
+    val lastSeenEpochMs: Long = 0L,
+)
+
+@Serializable
+private data class ChatReceiptEntryDto(
+    val lastDeliveredEpochMs: Long = 0L,
+    val lastSeenEpochMs: Long = 0L,
+)
+
+@Serializable
+private data class SyncedChatReceiptsDto(
+    val byUid: Map<String, ChatReceiptEntryDto> = emptyMap(),
+)
+
+@Serializable
+private data class SyncedCycleCareSnapshotDto(
+    val periodDatesIso: Set<String> = emptySet(),
+    val dailyLogs: List<SyncedHealthLogDto> = emptyList(),
+    val updatedByUid: String = "",
+    val updatedAtEpochMs: Long = 0L,
 )
 
 @Serializable
@@ -255,6 +280,14 @@ class LoveRepository @Inject constructor(
     val topToastEvents: SharedFlow<TopToastEvent> = _topToastEvents.asSharedFlow()
     private val _petPulseEvents = MutableSharedFlow<PetPulseEvent>(extraBufferCapacity = 16)
     val petPulseEvents: SharedFlow<PetPulseEvent> = _petPulseEvents.asSharedFlow()
+    private val _partnerTypingInChat = MutableStateFlow(false)
+    val partnerTypingInChat: StateFlow<Boolean> = _partnerTypingInChat.asStateFlow()
+    private val _partnerChatReceipt = MutableStateFlow(PartnerChatReceiptState())
+    val partnerChatReceipt: StateFlow<PartnerChatReceiptState> = _partnerChatReceipt.asStateFlow()
+    @Volatile private var cachedChatReceipts: Map<String, ChatReceiptEntryDto> = emptyMap()
+    @Volatile private var cachedChatReactions: Map<String, String> = emptyMap()
+    @Volatile private var lastTypingTrueSentMs: Long = 0L
+    private var partnerTypingTimeoutJob: Job? = null
     val callState: StateFlow<ActiveCallState> = callManager.callState
 
     fun showTopToast(message: String, isError: Boolean = false) {
@@ -349,6 +382,27 @@ class LoveRepository @Inject constructor(
         prefs.updateProfile { p ->
             if (epochMs > p.lastReadChatEpochMs) p.copy(lastReadChatEpochMs = epochMs) else p
         }
+        syncScope.launch { pushMyChatReceipt(deliveredMs = epochMs, seenMs = epochMs) }
+    }
+
+    fun setMyChatTyping(isTyping: Boolean) {
+        val now = System.currentTimeMillis()
+        if (isTyping && now - lastTypingTrueSentMs < 2_000L) return
+        lastTypingTrueSentMs = if (isTyping) now else 0L
+        syncScope.launch { syncEngine.pushChatTyping(isTyping) }
+    }
+
+    private suspend fun pushMyChatReceipt(deliveredMs: Long = 0L, seenMs: Long = 0L) {
+        val myUid = syncEngine.currentUid ?: return
+        val cur = cachedChatReceipts[myUid] ?: ChatReceiptEntryDto()
+        val next = ChatReceiptEntryDto(
+            lastDeliveredEpochMs = maxOf(cur.lastDeliveredEpochMs, deliveredMs),
+            lastSeenEpochMs = maxOf(cur.lastSeenEpochMs, seenMs),
+        )
+        if (next == cur) return
+        val updated = cachedChatReceipts + (myUid to next)
+        cachedChatReceipts = updated
+        syncEngine.pushGameState("chat_receipts", json.encodeToString(SyncedChatReceiptsDto.serializer(), SyncedChatReceiptsDto(updated)))
     }
 
     suspend fun initializeLastReadIfUnset() {
@@ -673,7 +727,11 @@ class LoveRepository @Inject constructor(
                                     vaultItemId = dto.vaultItemId,
                                     viewOnce = dto.viewOnce,
                                     viewedAtEpochMs = existing?.viewedAtEpochMs,
-                                    reaction = dto.reaction ?: existing?.reaction,
+                                    reaction = if (cachedChatReactions.containsKey(dto.id)) {
+                                        cachedChatReactions[dto.id]?.takeIf { it.isNotBlank() }
+                                    } else {
+                                        dto.reaction ?: existing?.reaction
+                                    },
                                     isSynced = true,
                                     createdAtEpochMs = dto.createdAtEpochMs,
                                 ),
@@ -682,6 +740,7 @@ class LoveRepository @Inject constructor(
                                 sfx.playMessageReceived()
                                 haptics.tick()
                                 launch { recordChatStreakActivity(dto.senderUid, dto.createdAtEpochMs) }
+                                launch { pushMyChatReceipt(deliveredMs = dto.createdAtEpochMs) }
                                 emitPetPulse(
                                     trigger = "message_received",
                                     customLine = "${latestProfile.partnerName} just texted! *happy tail wag*",
@@ -1198,6 +1257,41 @@ class LoveRepository @Inject constructor(
                                         runCatching { File(prevPath).delete() }
                                     }
                                     LovePictureWidget.refreshAll(context)
+                                    // Legacy pre-v1.0.4 widget snaps lacked a canonical vaultItemId: archive them locally
+                                    // with a fresh key so they never disappear. For v1.0.4+ snaps carrying vaultItemId,
+                                    // observeSharedVaultItems syncs the canonical sender-keyed encrypted blob without AEAD mismatch!
+                                    if (dto.vaultItemId.isBlank()) {
+                                        runCatching {
+                                            val archiveId = "wg_${dto.blobId.takeLast(14)}"
+                                            if (db.vaultDao().getById(archiveId) == null) {
+                                                val fileKey = CoupleCryptoEngine.generateRandomKeyBytes(32)
+                                                val aad = "vault|${VaultScope.SHARED}|$archiveId".toByteArray(Charsets.UTF_8)
+                                                val encFile = bytes.inputStream().use { input ->
+                                                    vaultStorage.encryptStreamToVault(
+                                                        source = input,
+                                                        scope = VaultScope.SHARED,
+                                                        itemId = archiveId,
+                                                        fileKey = fileKey,
+                                                        aad = aad,
+                                                    )
+                                                }
+                                                db.vaultDao().upsert(
+                                                    VaultItemEntity(
+                                                        id = archiveId,
+                                                        ownerUid = dto.senderUid.ifBlank { "partner" },
+                                                        scope = VaultScope.SHARED.name,
+                                                        albumName = "Widget Snaps",
+                                                        mimeType = "image/jpeg",
+                                                        localEncryptedPath = encFile.absolutePath,
+                                                        wrappedFileKeyB64 = Base64.encodeToString(fileKey, Base64.NO_WRAP),
+                                                        caption = dto.caption.ifBlank { dto.overlayText }.ifBlank { "Widget snap from ${dto.senderName.ifBlank { p.partnerName }}" },
+                                                        sizeBytes = encFile.length(),
+                                                        createdAtEpochMs = dto.createdAtEpochMs.takeIf { it > 0L } ?: System.currentTimeMillis(),
+                                                    ),
+                                                )
+                                            }
+                                        }
+                                    }
                                     if (dto.senderUid != myUid && dto.createdAtEpochMs >= syncStartedAtMs) {
                                         sfx.playMessageReceived()
                                         haptics.tick()
@@ -1331,22 +1425,27 @@ class LoveRepository @Inject constructor(
                                 val canonicalFile = vaultStorage.blobFileFor(scopeEnum, dto.id)
                                 val existing = db.vaultDao().getById(dto.id)
                                 val albumName = if (dto.viewOnce) VIEW_ONCE_ALBUM_SENTINEL else dto.albumName
+                                val keyChanged = existing != null && existing.wrappedFileKeyB64 != dto.wrappedFileKeyB64
+                                if (keyChanged && canonicalFile.exists()) {
+                                    runCatching { canonicalFile.delete() }
+                                }
                                 val entity = VaultItemEntity(
                                     id = dto.id,
                                     ownerUid = dto.ownerUid,
                                     scope = dto.scope,
                                     albumName = albumName,
                                     mimeType = dto.mimeType,
-                                    localEncryptedPath = existing?.localEncryptedPath?.takeIf { File(it).exists() }
-                                        ?: canonicalFile.absolutePath,
+                                    localEncryptedPath = if (!keyChanged) {
+                                        existing?.localEncryptedPath?.takeIf { File(it).exists() } ?: canonicalFile.absolutePath
+                                    } else canonicalFile.absolutePath,
                                     driveFileId = dto.driveFileId ?: existing?.driveFileId,
                                     wrappedFileKeyB64 = dto.wrappedFileKeyB64,
                                     caption = dto.caption,
-                                    sizeBytes = if (canonicalFile.exists() && canonicalFile.length() > 0L) canonicalFile.length() else dto.sizeBytes,
+                                    sizeBytes = if (!keyChanged && canonicalFile.exists() && canonicalFile.length() > 0L) canonicalFile.length() else dto.sizeBytes,
                                     createdAtEpochMs = dto.createdAtEpochMs,
                                 )
                                 db.vaultDao().upsert(entity)
-                                if (!canonicalFile.exists() || canonicalFile.length() == 0L) {
+                                if (keyChanged || !canonicalFile.exists() || canonicalFile.length() == 0L) {
                                     launch {
                                         runCatching { ensureVaultItemDownloaded(entity) }
                                     }
@@ -1377,6 +1476,113 @@ class LoveRepository @Inject constructor(
                                 prefs.updateProfile { p ->
                                     val merged = ChatStreakEngine.merge(parseChatStreak(p.chatStreakJson), remote)
                                     p.copy(chatStreakJson = json.encodeToString(ChatStreakState.serializer(), merged))
+                                }
+                            }
+                    }
+                }
+
+                // Live Chat Typing Indicator & E2EE Delivered/Seen Receipts
+                if (effectivePartnerUid.isNotBlank()) {
+                    launch {
+                        syncEngine.observePartnerTyping(effectivePartnerUid).collect { typing ->
+                            _partnerTypingInChat.value = typing
+                            partnerTypingTimeoutJob?.cancel()
+                            if (typing) {
+                                partnerTypingTimeoutJob = launch {
+                                    delay(6_500L)
+                                    _partnerTypingInChat.value = false
+                                }
+                            }
+                        }
+                    }
+                }
+                launch {
+                    syncEngine.observeGameState("chat_receipts").collect { raw ->
+                        runCatching { json.decodeFromString(SyncedChatReceiptsDto.serializer(), raw) }
+                            .onSuccess { dto ->
+                                val merged = cachedChatReceipts.toMutableMap()
+                                dto.byUid.forEach { (uid, entry) ->
+                                    val prev = merged[uid]
+                                    merged[uid] = ChatReceiptEntryDto(
+                                        lastDeliveredEpochMs = maxOf(prev?.lastDeliveredEpochMs ?: 0L, entry.lastDeliveredEpochMs),
+                                        lastSeenEpochMs = maxOf(prev?.lastSeenEpochMs ?: 0L, entry.lastSeenEpochMs),
+                                    )
+                                }
+                                cachedChatReceipts = merged
+                                val partnerEntry = merged.entries.firstOrNull { it.key != myUid }?.value
+                                if (partnerEntry != null) {
+                                    _partnerChatReceipt.value = PartnerChatReceiptState(
+                                        lastDeliveredEpochMs = partnerEntry.lastDeliveredEpochMs,
+                                        lastSeenEpochMs = partnerEntry.lastSeenEpochMs,
+                                    )
+                                }
+                            }
+                    }
+                }
+                launch {
+                    syncEngine.observeGameState("chat_reactions").collect { raw ->
+                        runCatching { json.decodeFromString(SyncedChatReactionsDto.serializer(), raw) }
+                            .onSuccess { dto ->
+                                if (dto.reactions.isEmpty()) return@onSuccess
+                                cachedChatReactions = cachedChatReactions + dto.reactions
+                                dto.reactions.forEach { (msgId, rx) ->
+                                    db.messageDao().setReaction(msgId, rx.takeIf { it.isNotBlank() })
+                                }
+                            }
+                    }
+                }
+
+                // Live Canonical Bi-Directional Cycle & Care Snapshot Sync across both partners
+                launch {
+                    syncEngine.observeGameState("cycle_care_sync").collect { raw ->
+                        runCatching { json.decodeFromString(SyncedCycleCareSnapshotDto.serializer(), raw) }
+                            .onSuccess { snap ->
+                                if (snap.updatedByUid == myUid) return@onSuccess
+                                val localLogs = db.healthDao().observeAllLogs().first()
+                                val localLatestMs = localLogs.maxOfOrNull { it.updatedAtEpochMs } ?: 0L
+                                if (snap.updatedAtEpochMs > 0L && snap.updatedAtEpochMs <= localLatestMs) {
+                                    return@onSuccess
+                                }
+                                val p = prefs.profileFlow.first()
+                                // Replace period days cleanly with authoritative partner set so old starter dates never linger!
+                                db.healthDao().clearAllPeriodDays()
+                                snap.dailyLogs.forEach { dto ->
+                                    val existing = db.healthDao().getByDate(dto.dateIso)
+                                    val shouldPeriod = dto.dateIso in snap.periodDatesIso || dto.isPeriodDay
+                                    db.healthDao().upsertLog(
+                                        HealthDailyLogEntity(
+                                            dateIso = dto.dateIso,
+                                            isPeriodDay = shouldPeriod,
+                                            flowLevel = if (shouldPeriod) dto.flowLevel.ifBlank { FlowLevel.LIGHT.name } else FlowLevel.NONE.name,
+                                            symptomsCsv = dto.symptomsCsv,
+                                            intimacyCount = maxOf(dto.intimacyCount, existing?.intimacyCount ?: 0),
+                                            intimacySessionsJson = if (dto.intimacyCount >= (existing?.intimacyCount ?: 0)) dto.intimacySessionsJson else (existing?.intimacySessionsJson ?: "[]"),
+                                            notes = dto.notes.ifBlank { existing?.notes.orEmpty() },
+                                            sharingLevel = HealthSharingLevel.FULL.name,
+                                            updatedAtEpochMs = maxOf(dto.updatedAtEpochMs, snap.updatedAtEpochMs),
+                                        ),
+                                    )
+                                }
+                                snap.periodDatesIso.forEach { iso ->
+                                    val ex = db.healthDao().getByDate(iso)
+                                    if (ex == null || !ex.isPeriodDay) {
+                                        db.healthDao().upsertLog(
+                                            (ex ?: HealthDailyLogEntity(dateIso = iso, updatedAtEpochMs = snap.updatedAtEpochMs)).copy(
+                                                isPeriodDay = true,
+                                                flowLevel = ex?.flowLevel?.takeIf { it != FlowLevel.NONE.name } ?: FlowLevel.MEDIUM.name,
+                                                updatedAtEpochMs = snap.updatedAtEpochMs,
+                                            ),
+                                        )
+                                    }
+                                }
+                                if (snap.updatedAtEpochMs >= syncStartedAtMs) {
+                                    notifications.notifyPartnerActivity(
+                                        title = "${p.partnerName} updated Cycle & care",
+                                        body = "Cycle calendar & daily logs synced live",
+                                        route = "health",
+                                        discreet = p.discreetLockscreenNotifs,
+                                        customSoundUri = p.notificationSoundUri,
+                                    )
                                 }
                             }
                     }
@@ -1427,16 +1633,28 @@ class LoveRepository @Inject constructor(
                                     remote.lastActionEpochMs >= syncStartedAtMs &&
                                     isFromPartner
                                 ) {
+                                    val isNewDelivery = remote.lastDeliveryEpochMs > prevPetSnapshot.lastDeliveryEpochMs &&
+                                        remote.lastDeliveryNote.isNotBlank() &&
+                                        remote.lastDeliveryFromUid != myUid
                                     sfx.playPetHappy()
                                     haptics.lightTap()
+                                    val bubbleLine = if (isNewDelivery) {
+                                        "Paw-mail from ${remote.lastDeliveryFromName.ifBlank { partnerNameSnap }}: \"${remote.lastDeliveryNote}\""
+                                    } else {
+                                        "${remote.lastActionSummary}!"
+                                    }
                                     emitPetPulse(
-                                        trigger = "partner_pet_care",
-                                        customLine = "${remote.lastActionSummary}!",
-                                        animAction = "celebrate",
+                                        trigger = if (isNewDelivery) "love_delivery" else "partner_pet_care",
+                                        customLine = bubbleLine,
+                                        animAction = if (isNewDelivery) "delivery" else "celebrate",
                                     )
                                     notifications.notifyPartnerActivity(
-                                        title = "${mergedSnapshot.name} is wagging!",
-                                        body = remote.lastActionSummary.ifBlank { "$partnerNameSnap played with ${mergedSnapshot.name}" },
+                                        title = if (isNewDelivery) "${mergedSnapshot.name} brought you paw-mail!" else "${mergedSnapshot.name} is wagging!",
+                                        body = if (isNewDelivery) {
+                                            "${remote.lastDeliveryFromName.ifBlank { partnerNameSnap }}: ${remote.lastDeliveryNote}"
+                                        } else {
+                                            remote.lastActionSummary.ifBlank { "$partnerNameSnap played with ${mergedSnapshot.name}" }
+                                        },
                                         route = "home",
                                         discreet = discreetSnap,
                                         customSoundUri = notifUriSnap,
@@ -1772,6 +1990,32 @@ class LoveRepository @Inject constructor(
         if (reaction != null) sfx.playReactionPop()
         syncScope.launch {
             syncEngine.pushMessageReaction(id, reaction)
+            // Seed from Room + cached reactions before writing so cold-start or concurrent reactions
+            // never clobber prior reactions on other messages!
+            val updated = LinkedHashMap<String, String>()
+            db.messageDao().observeAll().first()
+                .filter { !it.reaction.isNullOrBlank() }
+                .takeLast(60)
+                .forEach { m -> updated[m.id] = m.reaction.orEmpty() }
+            updated.putAll(cachedChatReactions)
+            updated.remove(id)
+            updated[id] = reaction.orEmpty()
+            while (updated.size > 80) {
+                val oldestKey = updated.keys.firstOrNull() ?: break
+                updated.remove(oldestKey)
+            }
+            cachedChatReactions = updated
+            syncEngine.pushGameState(
+                "chat_reactions",
+                json.encodeToString(
+                    SyncedChatReactionsDto.serializer(),
+                    SyncedChatReactionsDto(
+                        reactions = updated,
+                        updatedByUid = syncEngine.currentUid ?: "me",
+                        updatedAtEpochMs = System.currentTimeMillis(),
+                    ),
+                ),
+            )
         }
     }
 
@@ -2259,43 +2503,49 @@ class LoveRepository @Inject constructor(
         val profile = prefs.profileFlow.first()
         var savedVault: VaultItemEntity? = null
 
-        if (sendToChat || !sendToWidget) {
-            val itemId = UUID.randomUUID().toString().replace("-", "").take(16)
-            val fileKey = CoupleCryptoEngine.generateRandomKeyBytes(32)
-            val aad = "vault|$scope|$itemId".toByteArray(Charsets.UTF_8)
-            val encryptedFile = renderedJpegBytes.inputStream().use { input ->
-                vaultStorage.encryptStreamToVault(
-                    source = input,
-                    scope = scope,
-                    itemId = itemId,
-                    fileKey = fileKey,
-                    aad = aad,
-                )
-            }
-            val localItem = VaultItemEntity(
-                id = itemId,
-                ownerUid = syncEngine.currentUid ?: "me",
-                scope = scope.name,
-                albumName = if (viewOnce) VIEW_ONCE_ALBUM_SENTINEL else if (sendToChat) "Camera Moments" else "In-App Camera",
-                mimeType = "image/jpeg",
-                localEncryptedPath = encryptedFile.absolutePath,
-                wrappedFileKeyB64 = Base64.encodeToString(fileKey, Base64.NO_WRAP),
-                caption = caption.trim(),
-                sizeBytes = encryptedFile.length(),
-                createdAtEpochMs = System.currentTimeMillis(),
+        // ALWAYS save into Encrypted Shared Vault (even widget-only snaps!) so photos never disappear when replaced.
+        val itemId = UUID.randomUUID().toString().replace("-", "").take(16)
+        val fileKey = CoupleCryptoEngine.generateRandomKeyBytes(32)
+        val aad = "vault|$scope|$itemId".toByteArray(Charsets.UTF_8)
+        val encryptedFile = renderedJpegBytes.inputStream().use { input ->
+            vaultStorage.encryptStreamToVault(
+                source = input,
+                scope = scope,
+                itemId = itemId,
+                fileKey = fileKey,
+                aad = aad,
             )
-            db.vaultDao().upsert(localItem)
-            val syncedItem = syncVaultItemToPartnerAndDrive(localItem, encryptedFile, viewOnce = viewOnce)
-            if (sendToChat) {
-                sendTextMessage(
-                    text = caption.trim().ifBlank { "Photo (${syncedItem.sizeBytes / 1024} KB)" },
-                    msgType = "photo",
-                    vaultItemId = syncedItem.id,
-                    viewOnce = viewOnce,
-                )
-            }
-            savedVault = syncedItem
         }
+        val albumLabel = when {
+            viewOnce -> VIEW_ONCE_ALBUM_SENTINEL
+            sendToWidget && sendToChat -> "Widget & Chat"
+            sendToWidget -> "Widget Snaps"
+            sendToChat -> "Camera Moments"
+            else -> "In-App Camera"
+        }
+        val localItem = VaultItemEntity(
+            id = itemId,
+            ownerUid = syncEngine.currentUid ?: "me",
+            scope = scope.name,
+            albumName = albumLabel,
+            mimeType = "image/jpeg",
+            localEncryptedPath = encryptedFile.absolutePath,
+            wrappedFileKeyB64 = Base64.encodeToString(fileKey, Base64.NO_WRAP),
+            caption = caption.trim().ifBlank { overlayText.trim() },
+            sizeBytes = encryptedFile.length(),
+            createdAtEpochMs = System.currentTimeMillis(),
+        )
+        db.vaultDao().upsert(localItem)
+        val syncedItem = syncVaultItemToPartnerAndDrive(localItem, encryptedFile, viewOnce = viewOnce)
+        if (sendToChat) {
+            sendTextMessage(
+                text = caption.trim().ifBlank { "Photo (${syncedItem.sizeBytes / 1024} KB)" },
+                msgType = "photo",
+                vaultItemId = syncedItem.id,
+                viewOnce = viewOnce,
+            )
+        }
+        savedVault = syncedItem
 
         if (sendToWidget) {
             val now = System.currentTimeMillis()
@@ -2330,6 +2580,7 @@ class LoveRepository @Inject constructor(
                     overlayText = overlayText.trim(),
                     filterId = filterId,
                     createdAtEpochMs = now,
+                    vaultItemId = syncedItem.id,
                 )
                 syncEngine.pushGameState("widget_photo", json.encodeToString(SyncedWidgetPhotoDto.serializer(), dto))
             }
@@ -2338,8 +2589,8 @@ class LoveRepository @Inject constructor(
         growBloom(3)
         showTopToast(
             when {
-                sendToWidget && sendToChat -> "Sent to ${profile.partnerName}'s Chat & Widget!"
-                sendToWidget -> "Sent to ${profile.partnerName}'s Picture Widget!"
+                sendToWidget && sendToChat -> "Sent to ${profile.partnerName}'s Chat, Widget & Vault!"
+                sendToWidget -> "Sent to ${profile.partnerName}'s Widget & saved to Vault!"
                 sendToChat -> "Photo sent to ${profile.partnerName}"
                 else -> "Saved to private gallery"
             },
@@ -2452,6 +2703,51 @@ class LoveRepository @Inject constructor(
             plaintextJson = json.encodeToString(SyncedHealthLogDto.serializer(), dto),
             sharingLevel = level.name,
         )
+        if (level == HealthSharingLevel.FULL) {
+            pushCycleCareSnapshot()
+        }
+    }
+
+    private suspend fun pushCycleCareSnapshot() {
+        val level = prefs.profileFlow.first().healthSharingLevel
+        if (level != HealthSharingLevel.FULL) return
+        val uid = syncEngine.currentUid ?: "me"
+        val sharedLogs = db.healthDao().observeAllLogs().first()
+            .filter { it.sharingLevel != HealthSharingLevel.PRIVATE.name }
+        val periodDates = sharedLogs.filter { it.isPeriodDay }
+            .map { it.dateIso }
+            .sortedDescending()
+            .take(90)
+            .toSet()
+        val nowMs = System.currentTimeMillis()
+        // Enforce strict plaintext size budget (< 5,200 UTF-8 bytes) so base64-encrypted cipherPayload
+        // NEVER exceeds RTDB database.rules.json's 8,192-char limit even after months of logging!
+        var limit = minOf(sharedLogs.size, 32)
+        var encodedPayload = ""
+        while (limit >= 0) {
+            val recent = sharedLogs.take(limit).map { e ->
+                SyncedHealthLogDto(
+                    dateIso = e.dateIso,
+                    isPeriodDay = e.isPeriodDay,
+                    flowLevel = e.flowLevel,
+                    symptomsCsv = e.symptomsCsv.take(80),
+                    intimacyCount = e.intimacyCount,
+                    intimacySessionsJson = e.intimacySessionsJson.take(260),
+                    notes = e.notes.take(120),
+                    updatedAtEpochMs = e.updatedAtEpochMs,
+                )
+            }
+            val snap = SyncedCycleCareSnapshotDto(
+                periodDatesIso = periodDates,
+                dailyLogs = recent,
+                updatedByUid = uid,
+                updatedAtEpochMs = nowMs,
+            )
+            encodedPayload = json.encodeToString(SyncedCycleCareSnapshotDto.serializer(), snap)
+            if (encodedPayload.toByteArray(Charsets.UTF_8).size <= 5_200 || limit == 0) break
+            limit = (limit - 4).coerceAtLeast(0)
+        }
+        syncEngine.pushGameState("cycle_care_sync", encodedPayload)
     }
 
     suspend fun togglePillTaken(dateIso: String, scheduleId: String, currentlyTaken: Boolean) = withContext(Dispatchers.IO) {
@@ -2558,8 +2854,11 @@ class LoveRepository @Inject constructor(
 
     suspend fun updateHealthSharing(level: HealthSharingLevel) {
         prefs.updateProfile { it.copy(healthSharingLevel = level) }
-        if (level != HealthSharingLevel.PRIVATE) {
-            syncScope.launch { pushPillSyncState() }
+        syncScope.launch {
+            if (level != HealthSharingLevel.PRIVATE) {
+                pushPillSyncState()
+                if (level == HealthSharingLevel.FULL) pushCycleCareSnapshot()
+            }
         }
     }
 
@@ -3249,6 +3548,20 @@ class LoveRepository @Inject constructor(
         return outcome
     }
 
+    suspend fun feedCouplePetTreat(treat: PetTreat): CouplePetEngine.CareOutcome {
+        val myUid = syncEngine.currentUid ?: "me"
+        lateinit var outcome: CouplePetEngine.CareOutcome
+        var encoded = ""
+        prefs.updateProfile { p ->
+            val cur = parseCouplePet(p.couplePetJson)
+            outcome = CouplePetEngine.feedSpecificTreat(cur, myUid, p.myName, treat)
+            encoded = json.encodeToString(CouplePetState.serializer(), outcome.state)
+            p.copy(couplePetJson = encoded)
+        }
+        broadcastPetOutcome(outcome, encoded, sfxAction = "treat", customLine = "${treat.reactionLine} (+${outcome.xpGained} XP)")
+        return outcome
+    }
+
     suspend fun petCouplePet(): CouplePetEngine.CareOutcome {
         val myUid = syncEngine.currentUid ?: "me"
         lateinit var outcome: CouplePetEngine.CareOutcome
@@ -3260,6 +3573,68 @@ class LoveRepository @Inject constructor(
             p.copy(couplePetJson = encoded)
         }
         broadcastPetOutcome(outcome, encoded, sfxAction = "happy", customLine = "Hehe belly rubs!! Tail on turbo! (+${outcome.xpGained} XP)")
+        return outcome
+    }
+
+    suspend fun recordCouplePetBellyCombo(comboCount: Int): CouplePetEngine.CareOutcome {
+        val myUid = syncEngine.currentUid ?: "me"
+        lateinit var outcome: CouplePetEngine.CareOutcome
+        var encoded = ""
+        prefs.updateProfile { p ->
+            val cur = parseCouplePet(p.couplePetJson)
+            outcome = CouplePetEngine.recordBellyCombo(cur, myUid, p.myName, comboCount)
+            encoded = json.encodeToString(CouplePetState.serializer(), outcome.state)
+            p.copy(couplePetJson = encoded)
+        }
+        broadcastPetOutcome(
+            outcome,
+            encoded,
+            sfxAction = "happy",
+            customLine = "HEHE! ${comboCount}x belly rub bliss! (+${outcome.xpGained} XP)",
+        )
+        return outcome
+    }
+
+    suspend fun recordCouplePetFetchScore(score: Int): CouplePetEngine.CareOutcome {
+        val myUid = syncEngine.currentUid ?: "me"
+        lateinit var outcome: CouplePetEngine.CareOutcome
+        var encoded = ""
+        prefs.updateProfile { p ->
+            val cur = parseCouplePet(p.couplePetJson)
+            outcome = CouplePetEngine.recordFetchScore(cur, myUid, p.myName, score)
+            encoded = json.encodeToString(CouplePetState.serializer(), outcome.state)
+            p.copy(couplePetJson = encoded)
+        }
+        broadcastPetOutcome(
+            outcome,
+            encoded,
+            sfxAction = "bark",
+            customLine = "Caught $score hearts!! Best Fetch game ever! (+${outcome.xpGained} XP)",
+        )
+        return outcome
+    }
+
+    suspend fun sendCouplePetLoveDelivery(note: String): CouplePetEngine.CareOutcome? {
+        val clean = note.trim().take(120)
+        if (clean.isBlank()) return null
+        val myUid = syncEngine.currentUid ?: "me"
+        lateinit var outcome: CouplePetEngine.CareOutcome
+        var encoded = ""
+        var partnerNameSnap = "Partner"
+        prefs.updateProfile { p ->
+            partnerNameSnap = p.partnerName
+            val cur = parseCouplePet(p.couplePetJson)
+            outcome = CouplePetEngine.sendLoveDelivery(cur, myUid, p.myName, clean)
+            encoded = json.encodeToString(CouplePetState.serializer(), outcome.state)
+            p.copy(couplePetJson = encoded)
+        }
+        broadcastPetOutcome(
+            outcome,
+            encoded,
+            sfxAction = "happy",
+            customLine = "Sprinting your paw-mail to $partnerNameSnap! (+${outcome.xpGained} XP)",
+        )
+        showTopToast("${outcome.state.name} delivered your note to $partnerNameSnap")
         return outcome
     }
 
@@ -3277,15 +3652,32 @@ class LoveRepository @Inject constructor(
         return outcome
     }
 
-    suspend fun customizeCouplePet(name: String, coatId: String, accessoryId: String) {
+    suspend fun customizeCouplePet(
+        name: String,
+        coatId: String,
+        accessoryId: String = "",
+        headwearId: String? = null,
+        neckwearId: String? = null,
+        eyewearId: String? = null,
+    ) {
         val now = System.currentTimeMillis()
         var encoded = ""
         prefs.updateProfile { p ->
             val cur = parseCouplePet(p.couplePetJson)
+            val resolved = CouplePetEngine.resolveEquippedSlots(cur)
+            val nextHead = headwearId ?: resolved.headwear?.id.orEmpty()
+            val nextNeck = neckwearId ?: resolved.neckwear?.id.orEmpty()
+            val nextEye = eyewearId ?: resolved.eyewearAura?.id.orEmpty()
+            val primaryLegacy = accessoryId.ifBlank {
+                nextHead.ifBlank { nextNeck.ifBlank { nextEye.ifBlank { "none" } } }
+            }
             val updated = cur.copy(
                 name = name.trim().take(18).ifBlank { cur.name },
                 coatId = coatId,
-                equippedAccessoryId = accessoryId,
+                equippedAccessoryId = primaryLegacy,
+                equippedHeadwearId = nextHead,
+                equippedNeckwearId = nextNeck,
+                equippedEyewearId = nextEye,
                 adoptedAtEpochMs = if (cur.adoptedAtEpochMs > 0L) cur.adoptedAtEpochMs else now,
                 anchorEpochMs = if (cur.anchorEpochMs > 0L) cur.anchorEpochMs else now,
                 updatedAtEpochMs = now,
@@ -3296,7 +3688,7 @@ class LoveRepository @Inject constructor(
         syncEngine.pushGameState("pet_dog", encoded)
         sfx.playPetBark()
         haptics.lightTap()
-        emitPetPulse(trigger = "pet_style", customLine = "Woof! Look at my new style!", animAction = "spin")
+        emitPetPulse(trigger = "pet_style", customLine = "Woof! Look at my fresh new outfit!", animAction = "spin")
     }
 
     private suspend fun broadcastPetOutcome(

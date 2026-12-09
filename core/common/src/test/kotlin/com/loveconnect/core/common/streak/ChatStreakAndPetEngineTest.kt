@@ -3,7 +3,9 @@ package com.loveconnect.core.common.streak
 import com.loveconnect.core.common.pet.CouplePetEngine
 import com.loveconnect.core.common.pet.CouplePetState
 import com.loveconnect.core.common.pet.PetAccessory
+import com.loveconnect.core.common.pet.PetBreedCoat
 import com.loveconnect.core.common.pet.PetStage
+import com.loveconnect.core.common.pet.PetTreat
 import com.loveconnect.core.common.pet.PetTrick
 import com.loveconnect.core.common.time.LoveTimeFormatter
 import org.junit.Assert.assertEquals
@@ -93,11 +95,11 @@ class ChatStreakAndPetEngineTest {
         assertEquals(100, decayed.energy)
 
         // Partner A feeds, Partner B pets on same day -> triggers +25 Co-Parent Harmony Bonus & evolves Tiny -> Bouncy Pup!
-        val outA = CouplePetEngine.feedTreat(initial, "uid_a", "JT", nowEpochMs = anchor + 1000L, today = today)
+        val outA = CouplePetEngine.feedTreat(initial, "uid_a", "Sam", nowEpochMs = anchor + 1000L, today = today)
         assertFalse(outA.triggeredCoopBonus)
         assertEquals(12, outA.xpGained)
 
-        val outB = CouplePetEngine.petBelly(outA.state, "uid_b", "Chloe", nowEpochMs = anchor + 2000L, today = today)
+        val outB = CouplePetEngine.petBelly(outA.state, "uid_b", "Alex", nowEpochMs = anchor + 2000L, today = today)
         assertTrue(outB.triggeredCoopBonus)
         assertEquals(8 + 25, outB.xpGained)
         assertNotNull(outB.evolvedTo)
@@ -126,7 +128,7 @@ class ChatStreakAndPetEngineTest {
             stage = PetStage.PLAYFUL_PUP,
             ageDays = 5,
             petName = "Mochi",
-            partnerName = "Chloe",
+            partnerName = "Alex",
             streakDays = 5,
             visualMood = com.loveconnect.core.common.pet.PetMoodVisual.HAPPY,
             hourOfDay = 20,
@@ -147,5 +149,55 @@ class ChatStreakAndPetEngineTest {
         val epoch = LocalDate.of(2026, 12, 9).atTime(20, 15).atZone(zone).toInstant().toEpochMilli()
         assertEquals("Wed, Dec 9, 2026 · 8:15 PM", LoveTimeFormatter.formatFullDateTime(epoch, use24Hour = false, zoneId = zone))
         assertEquals("Wed, Dec 9, 2026 · 20:15", LoveTimeFormatter.formatFullDateTime(epoch, use24Hour = true, zoneId = zone))
+    }
+
+    @Test
+    fun `couple pet 3-slot wardrobe migrates legacy accessory and supports treats fetch belly combo and paw mail`() {
+        val today = LocalDate.of(2026, 12, 10)
+        val now = today.atTime(14, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+
+        // Legacy single-slot save migrates cleanly into neckwear slot
+        val legacyState = CouplePetState(
+            name = "Mochi",
+            coatId = PetBreedCoat.GOLDEN_SUN.id,
+            adoptedAtEpochMs = now,
+            equippedAccessoryId = PetAccessory.HEART_BANDANA.id,
+            anchorEpochMs = now,
+        )
+        val migrated = CouplePetEngine.resolveEquippedSlots(legacyState)
+        assertEquals(null, migrated.headwear)
+        assertEquals(PetAccessory.HEART_BANDANA, migrated.neckwear)
+        assertEquals(null, migrated.eyewearAura)
+
+        // Multi-slot explicit outfits override legacy field cleanly
+        val styled = legacyState.copy(
+            equippedHeadwearId = PetAccessory.COZY_BERET.id,
+            equippedNeckwearId = PetAccessory.HEART_BANDANA.id,
+            equippedEyewearId = PetAccessory.ROUND_GLASSES.id,
+        )
+        val slots = CouplePetEngine.resolveEquippedSlots(styled)
+        assertEquals(PetAccessory.COZY_BERET, slots.headwear)
+        assertEquals(PetAccessory.HEART_BANDANA, slots.neckwear)
+        assertEquals(PetAccessory.ROUND_GLASSES, slots.eyewearAura)
+
+        // Specific treats, belly combo, fetch high score, and paw-mail delivery
+        val afterTreat = CouplePetEngine.feedSpecificTreat(styled, "uid_a", "Sam", PetTreat.HONEY_PANCAKE, now + 1000L, today)
+        assertEquals(15, afterTreat.xpGained)
+
+        val afterCombo = CouplePetEngine.recordBellyCombo(afterTreat.state, "uid_a", "Sam", comboCount = 8, now + 2000L, today)
+        assertEquals(1, afterCombo.state.totalBellyCombos)
+        assertEquals(16, afterCombo.xpGained)
+
+        val afterFetch = CouplePetEngine.recordFetchScore(afterCombo.state, "uid_b", "Alex", score = 14, now + 3000L, today)
+        assertEquals(14, afterFetch.state.fetchBestScore)
+        assertTrue(afterFetch.triggeredCoopBonus)
+
+        val afterDelivery = CouplePetEngine.sendLoveDelivery(afterFetch.state, "uid_b", "Alex", "Drink water baby!", now + 4000L, today)
+        assertEquals("Drink water baby!", afterDelivery.state.lastDeliveryNote)
+
+        val merged = CouplePetEngine.merge(afterCombo.state, afterDelivery.state)
+        assertEquals(14, merged.fetchBestScore)
+        assertEquals("Drink water baby!", merged.lastDeliveryNote)
+        assertTrue(CouplePetEngine.drawPuppyFortune(3, "Alex", "Mochi").prompt.isNotBlank())
     }
 }

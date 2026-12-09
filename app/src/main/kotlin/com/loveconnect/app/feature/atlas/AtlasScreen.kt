@@ -14,9 +14,15 @@ import android.graphics.PorterDuffXfermode
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.net.Uri
 import android.os.Build
+import android.view.MotionEvent
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -110,12 +116,16 @@ fun AtlasScreen(repository: LoveRepository) {
     val scope = rememberCoroutineScope()
     val tapFeedback = LocalLoveTapFeedback.current
 
-    val profile by repository.profileFlow.collectAsStateWithLifecycle(initialValue = CoupleProfilePrefs())
+    val profileState by repository.profileFlow.collectAsStateWithLifecycle(initialValue = null)
+    val profile = profileState ?: CoupleProfilePrefs()
+    val profileLoaded = profileState != null
     val myLoc by LocationTrackingService.myTelemetry.collectAsStateWithLifecycle()
     val partnerLoc by repository.partnerTelemetry.collectAsStateWithLifecycle()
     val places by repository.placesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
 
     var activeMode by remember { mutableIntStateOf(0) } // 0 = Live Location, 1 = Places We've Been
+    var isTouchingMap by remember { mutableStateOf(false) }
+    var isMapFocused by remember { mutableStateOf(false) }
     var showAddPlace by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var searchResults by remember { mutableStateOf<List<PlaceSearchSuggestion>>(emptyList()) }
@@ -224,12 +234,14 @@ fun AtlasScreen(repository: LoveRepository) {
     val uniqueCountries = visitedPlaces.map { it.country.lowercase() }.distinct().size
     val savedGeofences = remember(profile.savedGeofencesJson) { repository.parseGeofences(profile.savedGeofencesJson) }
 
+    BackHandler(enabled = isMapFocused) { isMapFocused = false }
+
     LoveBackgroundCanvas(slot = SurfaceSlot.ATLAS) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(rememberScrollState(), enabled = !isTouchingMap && !isMapFocused)
                 .padding(horizontal = LoveSpacing.Space200)
                 .padding(top = LoveSpacing.Space200, bottom = 112.dp),
             verticalArrangement = Arrangement.spacedBy(LoveSpacing.Space200),
@@ -362,6 +374,21 @@ fun AtlasScreen(repository: LoveRepository) {
                 partnerLng = partnerLoc.longitude,
                 partnerName = profile.partnerName,
                 partnerAvatarPath = profile.partnerAvatarPath,
+                profileLoaded = profileLoaded,
+                isMapFocused = isMapFocused,
+                onToggleMapFocus = {
+                    tapFeedback()
+                    isMapFocused = !isMapFocused
+                    if (!isMapFocused) isTouchingMap = false
+                },
+                onMapTouchActive = { touching -> isTouchingMap = touching },
+                onFocusPerson = { targetLat, targetLng ->
+                    if (targetLat != 0.0 || targetLng != 0.0) {
+                        tapFeedback()
+                        focusTarget = targetLat to targetLng
+                        recenterTrigger++
+                    }
+                },
                 places = places,
                 draftPin = if (pinnedLat != 0.0 || pinnedLng != 0.0) Triple(pinnedLat, pinnedLng, placeName.ifBlank { "New pin" }) else null,
                 isDark = colors.isDark,
@@ -823,6 +850,11 @@ private fun GeoAnchoredAvatarAndPoiMapCard(
     partnerLng: Double,
     partnerName: String,
     partnerAvatarPath: String,
+    profileLoaded: Boolean,
+    isMapFocused: Boolean,
+    onToggleMapFocus: () -> Unit,
+    onMapTouchActive: (Boolean) -> Unit,
+    onFocusPerson: (Double, Double) -> Unit,
     places: List<PlaceMemoryEntity>,
     draftPin: Triple<Double, Double, String>?,
     isDark: Boolean,
@@ -832,38 +864,95 @@ private fun GeoAnchoredAvatarAndPoiMapCard(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val mapView = remember { MapView(context).apply { onCreate(null) } }
+    val colors = LoveTheme.colors
+    val latestOnTouchActive by rememberUpdatedState(onMapTouchActive)
+    val mapView = remember {
+        MapView(context).apply {
+            onCreate(null)
+            // Immediately disallow parent Compose scroll while touching/dragging the map!
+            setOnTouchListener { view, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN,
+                    MotionEvent.ACTION_MOVE,
+                    MotionEvent.ACTION_POINTER_DOWN -> {
+                        view.parent?.requestDisallowInterceptTouchEvent(true)
+                        latestOnTouchActive(true)
+                    }
+                    MotionEvent.ACTION_UP,
+                    MotionEvent.ACTION_CANCEL -> {
+                        view.parent?.requestDisallowInterceptTouchEvent(false)
+                        latestOnTouchActive(false)
+                    }
+                }
+                false
+            }
+        }
+    }
     val styleUrl = if (isDark) {
         "https://tiles.openfreemap.org/styles/dark"
     } else {
         "https://tiles.openfreemap.org/styles/positron"
     }
 
-    var myPinBmp by remember(myAvatarPath, myName) { mutableStateOf<Bitmap?>(null) }
-    var partnerPinBmp by remember(partnerAvatarPath, partnerName) { mutableStateOf<Bitmap?>(null) }
+    // Persistent avatar pin bitmaps + versioned sprite IDs so MapLibre NEVER gets stuck on initial letter fallbacks!
+    var myPinBmp by remember { mutableStateOf<Bitmap?>(null) }
+    var myPinHasPhoto by remember { mutableStateOf(false) }
+    var myPinVersion by remember { mutableIntStateOf(0) }
+    var prevMySpriteId by remember { mutableStateOf<String?>(null) }
+
+    var partnerPinBmp by remember { mutableStateOf<Bitmap?>(null) }
+    var partnerPinHasPhoto by remember { mutableStateOf(false) }
+    var partnerPinVersion by remember { mutableIntStateOf(0) }
+    var prevPartnerSpriteId by remember { mutableStateOf<String?>(null) }
+
     val poiVisitedBmp = remember { buildPoiTeardropPinBitmap(AndroidColor.parseColor("#D98B9A")) }
     val poiWishlistBmp = remember { buildPoiTeardropPinBitmap(AndroidColor.parseColor("#E0B45C")) }
 
-    LaunchedEffect(myAvatarPath, myName) {
-        myPinBmp = withContext(Dispatchers.Default) {
-            buildAvatarPinBitmap(myAvatarPath, myName.take(1).uppercase(), AndroidColor.parseColor("#E6C9A8"))
+    val myFileMod = remember(myAvatarPath) {
+        myAvatarPath.takeIf { it.isNotBlank() && !it.startsWith("content://") }
+            ?.let { runCatching { File(it).lastModified() }.getOrDefault(0L) } ?: 0L
+    }
+    val partnerFileMod = remember(partnerAvatarPath) {
+        partnerAvatarPath.takeIf { it.isNotBlank() && !it.startsWith("content://") }
+            ?.let { runCatching { File(it).lastModified() }.getOrDefault(0L) } ?: 0L
+    }
+
+    LaunchedEffect(profileLoaded, myAvatarPath, myFileMod, myName) {
+        if (!profileLoaded) return@LaunchedEffect
+        val (bmp, hasPhoto) = withContext(Dispatchers.IO) {
+            buildAvatarPinBitmap(context, myAvatarPath, myName.take(1).uppercase(), AndroidColor.parseColor("#E6C9A8"))
+        }
+        // Never overwrite an already-loaded real profile photo with a transient letter fallback!
+        if (hasPhoto || !myPinHasPhoto) {
+            myPinBmp = bmp
+            myPinHasPhoto = hasPhoto
+            myPinVersion++
         }
     }
-    LaunchedEffect(partnerAvatarPath, partnerName) {
-        partnerPinBmp = withContext(Dispatchers.Default) {
-            buildAvatarPinBitmap(partnerAvatarPath, partnerName.take(1).uppercase(), AndroidColor.parseColor("#D98B9A"))
+    LaunchedEffect(profileLoaded, partnerAvatarPath, partnerFileMod, partnerName) {
+        if (!profileLoaded) return@LaunchedEffect
+        val (bmp, hasPhoto) = withContext(Dispatchers.IO) {
+            buildAvatarPinBitmap(context, partnerAvatarPath, partnerName.take(1).uppercase(), AndroidColor.parseColor("#D98B9A"))
+        }
+        if (hasPhoto || !partnerPinHasPhoto) {
+            partnerPinBmp = bmp
+            partnerPinHasPhoto = hasPhoto
+            partnerPinVersion++
         }
     }
 
     fun esc(s: String): String = s.replace("\\", "").replace("\"", "'").replace("\n", " ").take(28)
 
+    fun currentMyIconId(): String = "lc_av_me_$myPinVersion"
+    fun currentPartnerIconId(): String = "lc_av_partner_$partnerPinVersion"
+
     fun buildGeoJsonLayers(): Triple<String, String, String> {
         val partnerFeatures = mutableListOf<String>()
-        if (myLat != 0.0 || myLng != 0.0) {
-            partnerFeatures += """{"type":"Feature","properties":{"icon":"lc_av_me","title":"${esc(myName)}"},"geometry":{"type":"Point","coordinates":[$myLng,$myLat]}}"""
+        if ((myLat != 0.0 || myLng != 0.0) && myPinBmp != null) {
+            partnerFeatures += """{"type":"Feature","properties":{"icon":"${currentMyIconId()}","title":"${esc(myName)}"},"geometry":{"type":"Point","coordinates":[$myLng,$myLat]}}"""
         }
-        if (partnerLat != 0.0 || partnerLng != 0.0) {
-            partnerFeatures += """{"type":"Feature","properties":{"icon":"lc_av_partner","title":"${esc(partnerName)}"},"geometry":{"type":"Point","coordinates":[$partnerLng,$partnerLat]}}"""
+        if ((partnerLat != 0.0 || partnerLng != 0.0) && partnerPinBmp != null) {
+            partnerFeatures += """{"type":"Feature","properties":{"icon":"${currentPartnerIconId()}","title":"${esc(partnerName)}"},"geometry":{"type":"Point","coordinates":[$partnerLng,$partnerLat]}}"""
         }
         val peopleJson = """{"type":"FeatureCollection","features":[${partnerFeatures.joinToString(",")}]}"""
 
@@ -886,8 +975,22 @@ private fun GeoAnchoredAvatarAndPoiMapCard(
     }
 
     fun uploadPinBitmaps(style: Style) {
-        myPinBmp?.let { style.addImage("lc_av_me", it) }
-        partnerPinBmp?.let { style.addImage("lc_av_partner", it) }
+        myPinBmp?.let { bmp ->
+            val id = currentMyIconId()
+            val oldId = prevMySpriteId
+            if (oldId != null && oldId != id) runCatching { style.removeImage(oldId) }
+            runCatching { style.removeImage(id) }
+            style.addImage(id, bmp)
+            prevMySpriteId = id
+        }
+        partnerPinBmp?.let { bmp ->
+            val id = currentPartnerIconId()
+            val oldId = prevPartnerSpriteId
+            if (oldId != null && oldId != id) runCatching { style.removeImage(oldId) }
+            runCatching { style.removeImage(id) }
+            style.addImage(id, bmp)
+            prevPartnerSpriteId = id
+        }
         style.addImage("lc_poi_visit", poiVisitedBmp)
         style.addImage("lc_poi_wish", poiWishlistBmp)
     }
@@ -969,6 +1072,7 @@ private fun GeoAnchoredAvatarAndPoiMapCard(
         mapView.onStart()
         mapView.onResume()
         onDispose {
+            latestOnTouchActive(false)
             lifecycleOwner.lifecycle.removeObserver(observer)
             mapView.onPause()
             mapView.onStop()
@@ -993,9 +1097,21 @@ private fun GeoAnchoredAvatarAndPoiMapCard(
         }
     }
 
+    var styleReadyNonce by remember(styleUrl) { mutableIntStateOf(0) }
+
     LaunchedEffect(mapView, styleUrl) {
         mapView.getMapAsync { map ->
-            map.setStyle(styleUrl) { style ->
+            map.setStyle(styleUrl) { _ ->
+                styleReadyNonce++
+            }
+        }
+    }
+
+    // Re-upload sprite atlas + refresh GeoJSON whenever style finishes loading OR either partner's profile picture loads/updates!
+    LaunchedEffect(mapView, styleReadyNonce, myPinVersion, partnerPinVersion) {
+        if (styleReadyNonce <= 0) return@LaunchedEffect
+        mapView.getMapAsync { map ->
+            map.style?.let { style ->
                 runCatching {
                     uploadPinBitmaps(style)
                     applyGeoLayers(style)
@@ -1004,13 +1120,8 @@ private fun GeoAnchoredAvatarAndPoiMapCard(
         }
     }
 
-    LaunchedEffect(mapView, styleUrl, myPinBmp, partnerPinBmp) {
-        mapView.getMapAsync { map ->
-            map.style?.let { style -> runCatching { uploadPinBitmaps(style) } }
-        }
-    }
-
-    LaunchedEffect(mapView, myLat, myLng, partnerLat, partnerLng, places, draftPin) {
+    LaunchedEffect(mapView, styleReadyNonce, myLat, myLng, partnerLat, partnerLng, places, draftPin) {
+        if (styleReadyNonce <= 0) return@LaunchedEffect
         mapView.getMapAsync { map ->
             map.style?.let { style -> runCatching { applyGeoLayers(style) } }
         }
@@ -1024,14 +1135,57 @@ private fun GeoAnchoredAvatarAndPoiMapCard(
         }
     }
 
+    val mapHeight by animateDpAsState(
+        targetValue = if (isMapFocused) 520.dp else 296.dp,
+        animationSpec = spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMediumLow),
+        label = "atlas_map_focus_height",
+    )
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(276.dp)
+            .height(mapHeight)
             .clip(RoundedCornerShape(LoveRadius.R24))
-            .border(1.dp, LoveTheme.colors.borderPrimary, RoundedCornerShape(LoveRadius.R24)),
+            .border(
+                width = if (isMapFocused) 2.dp else 1.dp,
+                color = if (isMapFocused) colors.actionPrimary else colors.borderPrimary,
+                shape = RoundedCornerShape(LoveRadius.R24),
+            ),
     ) {
         AndroidView(factory = { mapView }, modifier = Modifier.fillMaxSize())
+
+        // Top-Left: Map Focus Lock Toggle (expands & freezes page scroll for effortless map exploration!)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(LoveSpacing.Space75)
+                .defaultMinSize(minHeight = 38.dp)
+                .clip(RoundedCornerShape(LoveRadius.Full))
+                .background(if (isMapFocused) colors.actionPrimary else colors.surfacePrimary.copy(alpha = 0.92f))
+                .border(
+                    1.dp,
+                    if (isMapFocused) colors.actionPrimary else colors.borderPrimary,
+                    RoundedCornerShape(LoveRadius.Full),
+                )
+                .clickable { onToggleMapFocus() }
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+        ) {
+            LoveIcon(
+                iconRes = if (isMapFocused) LoveIcons.Check else LoveIcons.Compass,
+                contentDescription = if (isMapFocused) "Done exploring map" else "Focus map",
+                tint = if (isMapFocused) colors.textOnAction else colors.textAccent,
+                size = 15.dp,
+            )
+            Text(
+                text = if (isMapFocused) "Focused · Done" else "Focus map",
+                style = LoveTheme.type.caption4,
+                color = if (isMapFocused) colors.textOnAction else colors.textPrimary,
+            )
+        }
+
+        // Top-Right: Recenter Compass Button
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
@@ -1039,30 +1193,80 @@ private fun GeoAnchoredAvatarAndPoiMapCard(
                 .padding(LoveSpacing.Space75)
                 .defaultMinSize(minWidth = LoveSpacing.MinTouchTarget, minHeight = LoveSpacing.MinTouchTarget)
                 .clip(RoundedCornerShape(LoveRadius.R16))
-                .background(LoveTheme.colors.surfacePrimary.copy(alpha = 0.92f))
-                .border(1.dp, LoveTheme.colors.borderPrimary, RoundedCornerShape(LoveRadius.R16))
+                .background(colors.surfacePrimary.copy(alpha = 0.92f))
+                .border(1.dp, colors.borderPrimary, RoundedCornerShape(LoveRadius.R16))
                 .clickable { onRecenterClick() },
         ) {
-            LoveIcon(iconRes = LoveIcons.Compass, contentDescription = "Recenter map", tint = LoveTheme.colors.textAccent, size = 18.dp)
+            LoveIcon(iconRes = LoveIcons.Compass, contentDescription = "Recenter map", tint = colors.textAccent, size = 18.dp)
         }
+
+        // Bottom-Left: Quick Partner / Me Jump Pills when Map is Focused
+        if (isMapFocused) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(LoveSpacing.Space75),
+            ) {
+                if (partnerLat != 0.0 || partnerLng != 0.0) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(LoveRadius.Full))
+                            .background(colors.surfacePrimary.copy(alpha = 0.92f))
+                            .border(1.dp, colors.actionPrimary.copy(alpha = 0.7f), RoundedCornerShape(LoveRadius.Full))
+                            .clickable { onFocusPerson(partnerLat, partnerLng) }
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                    ) {
+                        Text(
+                            text = partnerName.split(" ").firstOrNull().orEmpty().ifBlank { "Partner" },
+                            style = LoveTheme.type.caption5,
+                            color = colors.textPrimary,
+                        )
+                    }
+                }
+                if (myLat != 0.0 || myLng != 0.0) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(LoveRadius.Full))
+                            .background(colors.surfacePrimary.copy(alpha = 0.92f))
+                            .border(1.dp, colors.borderPrimary, RoundedCornerShape(LoveRadius.Full))
+                            .clickable { onFocusPerson(myLat, myLng) }
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                    ) {
+                        Text(
+                            text = "Me",
+                            style = LoveTheme.type.caption5,
+                            color = colors.textPrimary,
+                        )
+                    }
+                }
+            }
+        }
+
         Box(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(LoveSpacing.Space75)
                 .clip(RoundedCornerShape(LoveRadius.Full))
-                .background(LoveTheme.colors.surfacePrimary.copy(alpha = 0.85f))
+                .background(colors.surfacePrimary.copy(alpha = 0.85f))
                 .padding(horizontal = LoveSpacing.Space75, vertical = LoveSpacing.Space25),
         ) {
-            Text(text = "OpenFreeMap", style = LoveTheme.type.caption5, color = LoveTheme.colors.textSecondary)
+            Text(text = "OpenFreeMap", style = LoveTheme.type.caption5, color = colors.textSecondary)
         }
     }
 }
 
 /**
  * Renders each partner's real in-app profile avatar photo into a crisp circular map pin with pointer tail!
+ * Returns Pair(bitmap, loadedRealPhoto) so a transient decode miss never replaces a real profile photo with a letter.
  */
-private fun buildAvatarPinBitmap(avatarPath: String, fallbackInitial: String, ringColor: Int): Bitmap {
-    val sizePx = 112
+private fun buildAvatarPinBitmap(
+    context: android.content.Context,
+    avatarPath: String,
+    fallbackInitial: String,
+    ringColor: Int,
+): Pair<Bitmap, Boolean> {
+    val sizePx = 116
     val tailH = 18
     val out = Bitmap.createBitmap(sizePx, sizePx + tailH, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(out)
@@ -1089,9 +1293,15 @@ private fun buildAvatarPinBitmap(avatarPath: String, fallbackInitial: String, ri
     val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = AndroidColor.parseColor("#1D191B") }
     canvas.drawCircle(cx, cy, innerR, bgPaint)
 
-    val loaded = avatarPath.takeIf { it.isNotBlank() }?.let { path ->
-        val f = File(path)
-        if (f.exists()) runCatching { BitmapFactory.decodeFile(path) }.getOrNull() else null
+    val loaded: Bitmap? = avatarPath.takeIf { it.isNotBlank() }?.let { path ->
+        runCatching {
+            if (path.startsWith("content://")) {
+                context.contentResolver.openInputStream(Uri.parse(path))?.use { BitmapFactory.decodeStream(it) }
+            } else {
+                val f = File(path)
+                if (f.exists() && f.length() > 0L) BitmapFactory.decodeFile(path) else null
+            }
+        }.getOrNull()
     }
     if (loaded != null) {
         val diam = (innerR * 2f).toInt().coerceAtLeast(1)
@@ -1111,6 +1321,7 @@ private fun buildAvatarPinBitmap(avatarPath: String, fallbackInitial: String, ri
         loaded.recycle()
         canvas.drawBitmap(circleBmp, cx - innerR, cy - innerR, null)
         circleBmp.recycle()
+        return out to true
     } else {
         val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = AndroidColor.WHITE
@@ -1121,8 +1332,8 @@ private fun buildAvatarPinBitmap(avatarPath: String, fallbackInitial: String, ri
         val fm = textPaint.fontMetrics
         val baseline = cy - (fm.ascent + fm.descent) / 2f
         canvas.drawText(fallbackInitial.ifBlank { "❤" }, cx, baseline, textPaint)
+        return out to false
     }
-    return out
 }
 
 /**

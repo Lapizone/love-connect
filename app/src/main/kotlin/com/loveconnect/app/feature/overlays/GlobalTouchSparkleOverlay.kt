@@ -10,7 +10,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -28,26 +27,27 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import com.loveconnect.core.designsystem.theme.LoveTheme
+import kotlinx.coroutines.channels.Channel
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.sin
 
 private class TapRippleSlot(
-    var active: Boolean = false,
-    var x: Float = 0f,
-    var y: Float = 0f,
-    var ageSec: Float = 0f,
-    var durationSec: Float = 0.56f,
-    var seed: Int = 0,
+    @Volatile var spawnUptimeMs: Long = 0L,
+    @Volatile var x: Float = 0f,
+    @Volatile var y: Float = 0f,
+    @Volatile var seed: Int = 0,
 )
 
+private const val TAP_BURST_DURATION_MS = 520L
+
 /**
- * Zero-blocking global screen tap sparkle & heart ripple overlay.
- *  - Observes PointerEventPass.Final (AFTER clickable controls & pet gestures run on Main pass)
- *    so buttons, pet barks, and long-press reactions always play their own full-volume SFX first.
- *  - Filters out drags (> 20dp), long-press releases (> 380ms), and OS gesture cancellations.
- *  - Suspends frame ticking at 0% idle CPU when no bursts are active and never restarts the loop on rapid taps.
+ * Race-free, zero-blocking global screen tap sparkle & heart ripple overlay.
+ *  - Uses monotonic `SystemClock.uptimeMillis()` timestamps on every slot + a single permanent
+ *    conflated `Channel` wakeup loop so bursts can NEVER freeze or get stuck on screen!
+ *  - Observes PointerEventPass.Final (after controls run) and ignores drags, long-presses, and cancels.
+ *  - Suspends at 0% idle CPU whenever all bursts have expired.
  */
 @Composable
 fun GlobalTouchSparkleHost(
@@ -65,34 +65,36 @@ fun GlobalTouchSparkleHost(
     val latestReduced by rememberUpdatedState(reducedMotion)
 
     val pool = remember { Array(14) { TapRippleSlot() } }
-    var isAnimating by remember { mutableStateOf(false) }
-    var frameTick by remember { mutableLongStateOf(0L) }
+    val wakeupChannel = remember { Channel<Unit>(Channel.CONFLATED) }
+    var frameNowMs by remember { mutableLongStateOf(0L) }
     var spawnCursor by remember { mutableIntStateOf(0) }
     val heartPath = remember { Path() }
 
-    // Single continuous frame loop while any burst is active; suspends at 0% CPU when idle
-    LaunchedEffect(isAnimating) {
-        if (!isAnimating) return@LaunchedEffect
-        var lastNanos = withFrameNanos { it }
+    // Permanent single animation driver: wakes on any new tap, ticks until every slot passes TAP_BURST_DURATION_MS,
+    // emits one final clean clear frame, then suspends cleanly with zero race conditions!
+    LaunchedEffect(Unit) {
         while (true) {
-            val now = withFrameNanos { it }
-            val dt = ((now - lastNanos) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
-            lastNanos = now
-            var anyActive = false
-            for (slot in pool) {
-                if (slot.active) {
-                    slot.ageSec += dt
-                    if (slot.ageSec >= slot.durationSec) {
-                        slot.active = false
-                    } else {
-                        anyActive = true
+            wakeupChannel.receive()
+            while (true) {
+                withFrameNanos { }
+                val nowMs = SystemClock.uptimeMillis()
+                frameNowMs = nowMs
+                var anyAlive = false
+                for (slot in pool) {
+                    val spawned = slot.spawnUptimeMs
+                    if (spawned > 0L) {
+                        if (nowMs - spawned >= TAP_BURST_DURATION_MS) {
+                            slot.spawnUptimeMs = 0L
+                        } else {
+                            anyAlive = true
+                        }
                     }
                 }
-            }
-            frameTick = now
-            if (!anyActive) {
-                isAnimating = false
-                break
+                if (!anyAlive) {
+                    // Emit one final draw tick with all slots cleared so nothing ever lingers
+                    frameNowMs = SystemClock.uptimeMillis() + 1L
+                    break
+                }
             }
         }
     }
@@ -116,10 +118,10 @@ fun GlobalTouchSparkleHost(
                             if (c.changedToDownIgnoreConsumed()) {
                                 downPos = c.position
                                 downPointerId = c.id.value
-                                downAtMs = SystemClock.elapsedRealtime()
+                                downAtMs = SystemClock.uptimeMillis()
                             } else if (event.type == PointerEventType.Release && c.changedToUpIgnoreConsumed() && c.id.value == downPointerId) {
                                 val start = downPos
-                                val elapsed = SystemClock.elapsedRealtime() - downAtMs
+                                val elapsed = SystemClock.uptimeMillis() - downAtMs
                                 downPos = null
                                 downPointerId = -1L
                                 if (start != null && elapsed <= 380L) {
@@ -129,13 +131,11 @@ fun GlobalTouchSparkleHost(
                                             val idx = spawnCursor % pool.size
                                             spawnCursor++
                                             val slot = pool[idx]
-                                            slot.active = true
                                             slot.x = c.position.x
                                             slot.y = c.position.y
-                                            slot.ageSec = 0f
-                                            slot.durationSec = 0.56f
                                             slot.seed = spawnCursor
-                                            isAnimating = true
+                                            slot.spawnUptimeMs = SystemClock.uptimeMillis()
+                                            wakeupChannel.trySend(Unit)
                                         }
                                         latestOnTap(c.position, c.isConsumed)
                                     }
@@ -148,57 +148,61 @@ fun GlobalTouchSparkleHost(
     ) {
         content()
 
-        if (enabled && !reducedMotion && isAnimating) {
+        if (enabled && !reducedMotion) {
             val primaryTone = colors.actionPrimary
             val goldTone = Color(0xFFFFD166)
             val roseTone = Color(0xFFFF85A2)
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val _tick = frameTick
+                val nowMs = frameNowMs
+                if (nowMs <= 0L) return@Canvas
                 for (slot in pool) {
-                    if (!slot.active) continue
-                    val p = (slot.ageSec / slot.durationSec).coerceIn(0f, 1f)
+                    val spawned = slot.spawnUptimeMs
+                    if (spawned <= 0L) continue
+                    val ageMs = nowMs - spawned
+                    if (ageMs < 0L || ageMs >= TAP_BURST_DURATION_MS) continue
+                    val p = (ageMs.toFloat() / TAP_BURST_DURATION_MS.toFloat()).coerceIn(0f, 1f)
                     val ease = 1f - (1f - p) * (1f - p)
                     val fade = (1f - p).coerceIn(0f, 1f)
 
-                    val outerRadius = (10f + ease * 34f).dp.toPx()
+                    val outerRadius = (10f + ease * 32f).dp.toPx()
                     drawCircle(
-                        color = primaryTone.copy(alpha = fade * 0.55f),
+                        color = primaryTone.copy(alpha = fade * 0.52f),
                         radius = outerRadius,
                         center = Offset(slot.x, slot.y),
-                        style = Stroke(width = (2.4f * fade + 0.6f).dp.toPx()),
+                        style = Stroke(width = (2.2f * fade + 0.5f).dp.toPx()),
                     )
-                    val innerRadius = (4f + ease * 18f).dp.toPx()
+                    val innerRadius = (4f + ease * 16f).dp.toPx()
                     drawCircle(
-                        color = goldTone.copy(alpha = fade * 0.42f),
+                        color = goldTone.copy(alpha = fade * 0.38f),
                         radius = innerRadius,
                         center = Offset(slot.x, slot.y),
-                        style = Stroke(width = 1.2.dp.toPx()),
+                        style = Stroke(width = 1.1.dp.toPx()),
                     )
 
                     val baseAngle = (slot.seed % 6) * 0.52f
                     for (i in 0 until 6) {
                         val a = baseAngle + i * (2f * PI.toFloat() / 6f)
-                        val dist = (8f + ease * (24f + (i % 2) * 10f)).dp.toPx()
+                        val dist = (8f + ease * (22f + (i % 2) * 9f)).dp.toPx()
                         val sx = slot.x + cos(a.toDouble()).toFloat() * dist
                         val sy = slot.y + sin(a.toDouble()).toFloat() * dist - (ease * 8f).dp.toPx()
-                        val dotR = ((3.4f - p * 2.1f) * if (i % 2 == 0) 1.15f else 0.85f).coerceAtLeast(0.8f).dp.toPx()
+                        val dotR = ((3.2f - p * 2.1f) * if (i % 2 == 0) 1.1f else 0.85f).coerceAtLeast(0.6f).dp.toPx()
                         drawCircle(
-                            color = (if (i % 2 == 0) roseTone else goldTone).copy(alpha = fade * 0.90f),
+                            color = (if (i % 2 == 0) roseTone else goldTone).copy(alpha = fade * 0.88f),
                             radius = dotR,
                             center = Offset(sx, sy),
                         )
                     }
 
                     val hx = slot.x + sin((p * 4.5f + slot.seed).toDouble()).toFloat() * 5.dp.toPx()
-                    val hy = slot.y - (8f + ease * 26f).dp.toPx()
-                    val hs = (5.5f * (0.65f + 0.55f * sin(p * PI).toFloat())).dp.toPx()
+                    val hy = slot.y - (8f + ease * 25f).dp.toPx()
+                    val hs = (5.2f * (0.65f + 0.55f * sin(p * PI).toFloat())).dp.toPx()
                     if (hs > 0.5f) {
                         heartPath.reset()
                         heartPath.moveTo(hx, hy + hs * 0.9f)
                         heartPath.cubicTo(hx - hs * 1.35f, hy + hs * 0.1f, hx - hs * 1.15f, hy - hs * 0.9f, hx, hy - hs * 0.22f)
                         heartPath.cubicTo(hx + hs * 1.15f, hy - hs * 0.9f, hx + hs * 1.35f, hy + hs * 0.1f, hx, hy + hs * 0.9f)
                         heartPath.close()
-                        drawPath(path = heartPath, color = primaryTone.copy(alpha = fade * 0.88f))
+                        drawPath(path = heartPath, color = primaryTone.copy(alpha = fade * 0.85f))
                     }
                 }
             }

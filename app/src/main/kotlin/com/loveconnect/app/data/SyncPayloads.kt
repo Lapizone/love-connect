@@ -99,6 +99,14 @@ internal data class SyncedWidgetPhotoDto(
     val filterId: String = "normal",
     val createdAtEpochMs: Long = 0L,
     val heartCount: Int = 0,
+    val vaultItemId: String = "",
+)
+
+@Serializable
+internal data class SyncedChatReactionsDto(
+    val reactions: Map<String, String> = emptyMap(),
+    val updatedByUid: String = "",
+    val updatedAtEpochMs: Long = 0L,
 )
 
 @Serializable

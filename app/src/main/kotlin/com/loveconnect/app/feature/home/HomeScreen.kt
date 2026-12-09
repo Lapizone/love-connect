@@ -73,7 +73,12 @@ import com.loveconnect.core.common.model.LocationMode
 import com.loveconnect.core.common.model.PokePattern
 import com.loveconnect.core.common.model.QuoteVoice
 import com.loveconnect.core.common.model.SurfaceSlot
+import com.loveconnect.core.common.time.CalendarEventSnapshot
+import com.loveconnect.core.common.time.CalendarRecurrenceEngine
+import com.loveconnect.core.common.time.LoveTimeFormatter
 import com.loveconnect.core.common.time.MonthsaryCalculator
+import com.loveconnect.core.designsystem.components.LocalUse24HourTime
+import kotlinx.coroutines.delay
 import com.loveconnect.core.database.prefs.CoupleProfilePrefs
 import com.loveconnect.core.designsystem.components.LocalLoveTapFeedback
 import com.loveconnect.core.designsystem.components.LoveBackgroundCanvas
@@ -92,8 +97,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import com.loveconnect.core.common.time.LoveTimeFormatter
-import com.loveconnect.core.designsystem.components.LocalUse24HourTime
 import java.time.LocalDate
 import java.util.Date
 import java.util.Locale
@@ -131,10 +134,23 @@ fun HomeScreen(
     val startDate = remember(profile.relationshipStartIso) {
         runCatching { LocalDate.parse(profile.relationshipStartIso) }.getOrElse { LocalDate.now().minusMonths(8) }
     }
-    val today = remember { LocalDate.now() }
+    var dayTick by remember { mutableStateOf(0) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(60_000L)
+            dayTick++
+        }
+    }
+    val today = remember(dayTick) { LocalDate.now() }
     val duration = remember(startDate, today) { MonthsaryCalculator.durationBetween(startDate, today) }
     val nextMilestone = remember(startDate, today, profile.monthEndPolicy) {
         MonthsaryCalculator.nextMonthsary(startDate, today, profile.monthEndPolicy)
+    }
+    val activeDayEvents = remember(events, today) {
+        CalendarRecurrenceEngine.activeUsBannerEvents(
+            events = events.map { CalendarEventSnapshot(it.id, it.title, it.dateIso, it.timeLabel, it.category, it.notes) },
+            today = today,
+        )
     }
 
     val distanceKm = remember(myLoc.latitude, myLoc.longitude, partnerLoc.latitude, partnerLoc.longitude) {
@@ -242,6 +258,108 @@ fun HomeScreen(
                             .clickable { tapFeedback(); onNavigateToRoute("settings") },
                     ) {
                         LoveIcon(iconRes = LoveIcons.Gear, contentDescription = "Couple settings")
+                    }
+                }
+            }
+
+            // Persistent Calendar Events Banner: surfaces tomorrow's & today's plans/birthdays from the day before until the end of the event day!
+            if (activeDayEvents.isNotEmpty() || nextMilestone.daysRemaining in 0L..1L) {
+                val use24Banner = LocalUse24HourTime.current
+                LoveCard(
+                    outerRadius = LoveRadius.R24,
+                    borderColor = colors.actionPrimary,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { onNavigateToRoute("calendar") },
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            LoveIcon(iconRes = LoveIcons.Calendar, contentDescription = null, tint = colors.textAccent, size = 18.dp)
+                            Spacer(modifier = Modifier.width(LoveSpacing.Space75))
+                            Text(text = "Happening & tomorrow", style = LoveTheme.type.title3, color = colors.textPrimary)
+                        }
+                        LoveStatusPill(
+                            label = if (activeDayEvents.any { it.isToday } || nextMilestone.daysRemaining == 0L) "Today" else "Tomorrow",
+                            iconRes = LoveIcons.Sparkle,
+                            tone = colors.textAccent,
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(LoveSpacing.Space100))
+                    if (nextMilestone.daysRemaining in 0L..1L) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(LoveRadius.R12))
+                                .background(colors.surfaceAccentSubtle)
+                                .padding(horizontal = LoveSpacing.Space100, vertical = LoveSpacing.Space75),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                LoveIcon(iconRes = LoveIcons.Heart, contentDescription = null, tint = colors.textAccent, size = 16.dp)
+                                Spacer(modifier = Modifier.width(LoveSpacing.Space75))
+                                Text(text = nextMilestone.title, style = LoveTheme.type.title4, color = colors.textPrimary)
+                            }
+                            Text(
+                                text = if (nextMilestone.daysRemaining == 0L) "Today!" else "Tomorrow",
+                                style = LoveTheme.type.monoCaption,
+                                color = colors.textAccent,
+                            )
+                        }
+                        if (activeDayEvents.isNotEmpty()) Spacer(modifier = Modifier.height(LoveSpacing.Space75))
+                    }
+                    activeDayEvents.forEachIndexed { idx, evt ->
+                        val prettyTime = LoveTimeFormatter.formatStoredTimeLabel(evt.timeLabel, use24Banner)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(LoveRadius.R12))
+                                .background(if (evt.isToday) colors.surfaceAccentSubtle else colors.surfaceSecondary)
+                                .padding(horizontal = LoveSpacing.Space100, vertical = LoveSpacing.Space75),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                LoveIcon(
+                                    iconRes = if (evt.isBirthday) LoveIcons.Gift else LoveIcons.Calendar,
+                                    contentDescription = null,
+                                    tint = if (evt.isBirthday) colors.warning else colors.textAccent,
+                                    size = 16.dp,
+                                )
+                                Spacer(modifier = Modifier.width(LoveSpacing.Space75))
+                                Column {
+                                    Text(
+                                        text = evt.title + (evt.turningAge?.let { " (Turns $it)" } ?: ""),
+                                        style = LoveTheme.type.title4,
+                                        color = colors.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (evt.notes.isNotBlank()) {
+                                        Text(
+                                            text = evt.notes,
+                                            style = LoveTheme.type.caption5,
+                                            color = colors.textSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(LoveSpacing.Space75))
+                            Text(
+                                text = buildString {
+                                    append(if (evt.isToday) "Today" else "Tomorrow")
+                                    if (prettyTime.isNotBlank()) append(" · $prettyTime")
+                                },
+                                style = LoveTheme.type.monoCaption,
+                                color = if (evt.isToday) colors.textAccent else colors.textSecondary,
+                            )
+                        }
+                        if (idx < activeDayEvents.lastIndex) Spacer(modifier = Modifier.height(LoveSpacing.Space75))
                     }
                 }
             }
