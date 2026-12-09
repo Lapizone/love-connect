@@ -70,6 +70,11 @@ data class CoupleProfilePrefs(
     val partnerAvatarBlobId: String = "",
     val partnerMoodUpdatedAtMs: Long = 0L,
     val use24HourTime: Boolean = false,
+    val lastReadChatEpochMs: Long = 0L,
+    val chatStreakJson: String = "",
+    val couplePetJson: String = "",
+    val showPetCompanion: Boolean = true,
+    val screenTapEffectsEnabled: Boolean = true,
 )
 
 class LovePreferencesRepository(
@@ -130,6 +135,11 @@ class LovePreferencesRepository(
         val PARTNER_AVATAR_BLOB_ID = stringPreferencesKey("partner_avatar_blob_id")
         val PARTNER_MOOD_UPDATED_AT = longPreferencesKey("partner_mood_updated_at")
         val USE_24_HOUR_TIME = booleanPreferencesKey("use_24_hour_time")
+        val LAST_READ_CHAT_MS = longPreferencesKey("last_read_chat_epoch_ms")
+        val CHAT_STREAK_JSON = stringPreferencesKey("chat_streak_json")
+        val COUPLE_PET_JSON = stringPreferencesKey("couple_pet_json")
+        val SHOW_PET_COMPANION = booleanPreferencesKey("show_pet_companion")
+        val SCREEN_TAP_EFFECTS = booleanPreferencesKey("screen_tap_effects_enabled")
     }
 
     val themeSpecFlow: Flow<CustomThemeSpec> = context.lovePrefsDataStore.data.map { prefs ->
@@ -201,6 +211,11 @@ class LovePreferencesRepository(
             partnerAvatarBlobId = prefs[Keys.PARTNER_AVATAR_BLOB_ID] ?: "",
             partnerMoodUpdatedAtMs = prefs[Keys.PARTNER_MOOD_UPDATED_AT] ?: 0L,
             use24HourTime = prefs[Keys.USE_24_HOUR_TIME] ?: false,
+            lastReadChatEpochMs = prefs[Keys.LAST_READ_CHAT_MS] ?: 0L,
+            chatStreakJson = prefs[Keys.CHAT_STREAK_JSON] ?: "",
+            couplePetJson = prefs[Keys.COUPLE_PET_JSON] ?: "",
+            showPetCompanion = prefs[Keys.SHOW_PET_COMPANION] ?: true,
+            screenTapEffectsEnabled = prefs[Keys.SCREEN_TAP_EFFECTS] ?: true,
         )
     }
 
@@ -270,6 +285,11 @@ class LovePreferencesRepository(
                 partnerAvatarBlobId = prefs[Keys.PARTNER_AVATAR_BLOB_ID] ?: "",
                 partnerMoodUpdatedAtMs = prefs[Keys.PARTNER_MOOD_UPDATED_AT] ?: 0L,
                 use24HourTime = prefs[Keys.USE_24_HOUR_TIME] ?: false,
+                lastReadChatEpochMs = prefs[Keys.LAST_READ_CHAT_MS] ?: 0L,
+                chatStreakJson = prefs[Keys.CHAT_STREAK_JSON] ?: "",
+                couplePetJson = prefs[Keys.COUPLE_PET_JSON] ?: "",
+                showPetCompanion = prefs[Keys.SHOW_PET_COMPANION] ?: true,
+                screenTapEffectsEnabled = prefs[Keys.SCREEN_TAP_EFFECTS] ?: true,
             )
             val updated = transform(current)
             prefs[Keys.MY_NAME] = updated.myName
@@ -321,6 +341,11 @@ class LovePreferencesRepository(
             prefs[Keys.PARTNER_AVATAR_BLOB_ID] = updated.partnerAvatarBlobId
             prefs[Keys.PARTNER_MOOD_UPDATED_AT] = updated.partnerMoodUpdatedAtMs
             prefs[Keys.USE_24_HOUR_TIME] = updated.use24HourTime
+            prefs[Keys.LAST_READ_CHAT_MS] = updated.lastReadChatEpochMs
+            prefs[Keys.CHAT_STREAK_JSON] = updated.chatStreakJson
+            prefs[Keys.COUPLE_PET_JSON] = updated.couplePetJson
+            prefs[Keys.SHOW_PET_COMPANION] = updated.showPetCompanion
+            prefs[Keys.SCREEN_TAP_EFFECTS] = updated.screenTapEffectsEnabled
         }
     }
 }

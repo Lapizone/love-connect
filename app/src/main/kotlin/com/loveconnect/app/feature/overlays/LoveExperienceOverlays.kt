@@ -425,20 +425,34 @@ fun CelebrationOverlay(
                 .fillMaxSize()
                 .statusBarsPadding(),
         ) {
-            Canvas(modifier = Modifier.fillMaxWidth().height(200.dp)) {
+            val heartPath = remember { Path() }
+            Canvas(modifier = Modifier.fillMaxWidth().height(240.dp)) {
                 val cx = size.width / 2f
-                val cy = 56.dp.toPx()
-                val palette = listOf(colors.actionPrimary, Color(0xFFE6C9A8), colors.success, Color(0xFF8CAAD8), Color(0xFFF2C94C))
-                for (i in 0 until 18) {
-                    val angle = (i * 20.0) * Math.PI / 180.0
-                    val dist = (28.dp.toPx() + (i % 4) * 18.dp.toPx()) * burst.value
-                    val x = cx + (cos(angle) * dist).toFloat()
-                    val y = cy + (sin(angle) * dist * 0.65f + burst.value * 44.dp.toPx()).toFloat()
-                    drawCircle(
-                        color = palette[i % palette.size].copy(alpha = (1f - burst.value).coerceIn(0f, 1f)),
-                        radius = (4.5f - (i % 3)).dp.toPx(),
-                        center = Offset(x, y),
-                    )
+                val cy = 58.dp.toPx()
+                val palette = listOf(colors.actionPrimary, Color(0xFFFFD166), colors.success, Color(0xFF8CAAD8), Color(0xFFFF85A2))
+                for (i in 0 until 26) {
+                    val angle = (i * (360.0 / 26.0)) * Math.PI / 180.0
+                    val dist = (32.dp.toPx() + (i % 5) * 24.dp.toPx()) * burst.value
+                    val flutter = sin((burst.value * 7.5f + i).toDouble()).toFloat() * 10.dp.toPx()
+                    val x = cx + (cos(angle) * dist).toFloat() + flutter
+                    val y = cy + (sin(angle) * dist * 0.68f + burst.value * burst.value * 64.dp.toPx()).toFloat()
+                    val alpha = (1f - burst.value).coerceIn(0f, 1f)
+                    val tone = palette[i % palette.size].copy(alpha = alpha)
+                    if (i % 3 == 0) {
+                        val hs = (5.5f - (i % 2)).dp.toPx()
+                        heartPath.reset()
+                        heartPath.moveTo(x, y + hs * 0.9f)
+                        heartPath.cubicTo(x - hs * 1.3f, y + hs * 0.1f, x - hs * 1.1f, y - hs * 0.9f, x, y - hs * 0.2f)
+                        heartPath.cubicTo(x + hs * 1.1f, y - hs * 0.9f, x + hs * 1.3f, y + hs * 0.1f, x, y + hs * 0.9f)
+                        heartPath.close()
+                        drawPath(path = heartPath, color = tone)
+                    } else {
+                        drawCircle(
+                            color = tone,
+                            radius = (4.8f - (i % 3)).dp.toPx(),
+                            center = Offset(x, y),
+                        )
+                    }
                 }
             }
 

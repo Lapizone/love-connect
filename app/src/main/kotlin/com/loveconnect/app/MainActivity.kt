@@ -28,6 +28,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -60,6 +61,8 @@ import com.loveconnect.app.feature.notes_tasks.NotesTasksScreen
 import com.loveconnect.app.feature.onboarding.OnboardingScreen
 import com.loveconnect.app.feature.overlays.AppUpdateModalOverlay
 import com.loveconnect.app.feature.overlays.CelebrationOverlay
+import com.loveconnect.app.feature.overlays.CouplePetOverlayHost
+import com.loveconnect.app.feature.overlays.GlobalTouchSparkleHost
 import com.loveconnect.app.feature.overlays.IncomingPokeOverlay
 import com.loveconnect.app.feature.overlays.LoveSplashOverlay
 import com.loveconnect.app.feature.overlays.TopCenterToastOverlay
@@ -120,6 +123,7 @@ class MainActivity : FragmentActivity() {
         setContent {
             val themeSpec by repository.themeSpecFlow.collectAsStateWithLifecycle(initialValue = CustomThemeSpec())
             val profileOrNull by repository.profileFlow.collectAsStateWithLifecycle(initialValue = null)
+            val unreadChatCount by repository.unreadChatCountFlow.collectAsStateWithLifecycle(initialValue = 0)
             val callState by repository.callState.collectAsStateWithLifecycle()
             val updateState by appUpdateManager.state.collectAsStateWithLifecycle()
             val rootScope = rememberCoroutineScope()
@@ -128,6 +132,7 @@ class MainActivity : FragmentActivity() {
             var activeIncomingPoke by remember { mutableStateOf<IncomingPokeEvent?>(null) }
             var activeCelebration by remember { mutableStateOf<CelebrationEvent?>(null) }
             var activeTopToast by remember { mutableStateOf<TopToastEvent?>(null) }
+            var screenTapCounter by remember { mutableIntStateOf(0) }
 
             val notifPermLauncher = rememberLauncherForActivityResult(
                 ActivityResultContracts.RequestPermission(),
@@ -140,9 +145,10 @@ class MainActivity : FragmentActivity() {
                 }
             }
 
-            // Initialize starter data, live E2EE sync, and auto-start GPS once per pairing session
+            // Initialize starter data, unread cursor, live E2EE sync, and auto-start GPS once per pairing session
             LaunchedEffect(profileOrNull?.isPaired) {
                 repository.ensureStarterDataIfEmpty()
+                repository.initializeLastReadIfUnset()
                 val p = profileOrNull
                 if (p?.isPaired == true) {
                     repository.startLiveSyncIfPaired()
@@ -214,7 +220,20 @@ class MainActivity : FragmentActivity() {
                     window.decorView.isSoundEffectsEnabled = false
                 }
                 val profile = profileOrNull
-                Box(modifier = Modifier.fillMaxSize()) {
+                GlobalTouchSparkleHost(
+                    enabled = profile?.screenTapEffectsEnabled ?: true,
+                    onScreenTap = { _, consumedByControl ->
+                        // On PointerEventPass.Final, any control that played its own sound already stamped lastTapAtMs.
+                        // Empty-space taps or un-hooked controls cleanly receive the soft custom pack tap!
+                        if (!consumedByControl) {
+                            repository.sfx.playSoftScreenTap()
+                        } else {
+                            repository.sfx.playTap()
+                        }
+                        screenTapCounter++
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                ) {
                     if (profile == null) {
                         Box(modifier = Modifier.fillMaxSize().background(LoveTheme.colors.canvas))
                     } else if (!profile.isPaired) {
@@ -246,7 +265,7 @@ class MainActivity : FragmentActivity() {
 
                         val tabs = listOf(
                             NavTabItem(route = "home", label = "Us", iconRes = LoveIcons.Heart),
-                            NavTabItem(route = "chat", label = "Chat", iconRes = LoveIcons.Chat),
+                            NavTabItem(route = "chat", label = "Chat", iconRes = LoveIcons.Chat, badgeCount = unreadChatCount),
                             NavTabItem(route = "atlas", label = "Atlas", iconRes = LoveIcons.Atlas),
                             NavTabItem(route = "space", label = "Space", iconRes = LoveIcons.Space),
                         )
@@ -413,6 +432,24 @@ class MainActivity : FragmentActivity() {
                                 modifier = Modifier.align(Alignment.BottomCenter),
                             )
                         }
+
+                        // Interactive Growing Couple Companion Dog floating cleanly above all screens
+                        val updateModalVisible = when (val st = updateState) {
+                            is AppUpdateUiState.Available -> st.fromAutoCheck
+                            is AppUpdateUiState.Downloading, is AppUpdateUiState.ReadyToInstall -> true
+                            is AppUpdateUiState.Error -> st.fromModal
+                            else -> false
+                        }
+                        CouplePetOverlayHost(
+                            repository = repository,
+                            currentRoute = currentRoute,
+                            screenTapCounter = screenTapCounter,
+                            hideForImmersiveOverlay = showSplash ||
+                                callState.status != CallStatus.IDLE ||
+                                activeIncomingPoke != null ||
+                                activeCelebration != null ||
+                                updateModalVisible,
+                        )
 
                         // Full-screen / PiP / Sleep Mode WebRTC Voice & Video Call Overlay
                         CallOverlayHost(

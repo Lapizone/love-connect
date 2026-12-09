@@ -1,11 +1,25 @@
 package com.loveconnect.core.designsystem.components
 
 import androidx.annotation.DrawableRes
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -40,6 +54,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -624,7 +639,60 @@ data class NavTabItem(
     val route: String,
     val label: String,
     @DrawableRes val iconRes: Int,
+    val badgeCount: Int = 0,
 )
+
+/**
+ * Smooth rolling odometer counter (`tnum` tabular figures so digits never jitter horizontally).
+ */
+@Composable
+fun LoveOdometerText(
+    value: Int,
+    style: TextStyle,
+    color: Color,
+    modifier: Modifier = Modifier,
+    suffix: String = "",
+) {
+    val reducedMotion = LoveTheme.reducedMotion
+    val text = value.toString()
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = modifier) {
+        text.forEachIndexed { index, ch ->
+            val placeFromOnes = text.length - 1 - index
+            key(placeFromOnes) {
+                if (reducedMotion) {
+                    Text(
+                        text = ch.toString(),
+                        style = style.copy(fontFeatureSettings = "tnum"),
+                        color = color,
+                        maxLines = 1,
+                    )
+                } else {
+                    AnimatedContent(
+                        targetState = ch,
+                        transitionSpec = {
+                            val up = targetState >= initialState
+                            val enter = slideInVertically(tween(220)) { if (up) it else -it } + fadeIn(tween(180))
+                            val exit = slideOutVertically(tween(180)) { if (up) -it else it } + fadeOut(tween(140))
+                            (enter togetherWith exit).using(SizeTransform(clip = false))
+                        },
+                        label = "odometer_digit_$placeFromOnes",
+                        modifier = Modifier.graphicsLayer { clip = true },
+                    ) { digit ->
+                        Text(
+                            text = digit.toString(),
+                            style = style.copy(fontFeatureSettings = "tnum"),
+                            color = color,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+        if (suffix.isNotEmpty()) {
+            Text(text = suffix, style = style, color = color, maxLines = 1)
+        }
+    }
+}
 
 /**
  * Floating 4-tab thumb-zone navigation bar (Hick's Law + Fitts's Law + clean TalkBack selectableGroup semantics).
@@ -637,8 +705,21 @@ fun LoveFloatingBottomBar(
     modifier: Modifier = Modifier,
 ) {
     val colors = LoveTheme.colors
+    val reducedMotion = LoveTheme.reducedMotion
     val outerRadius = LoveRadius.R24
     val innerRadius = LoveRadius.nestedRadius(outerRadius, LoveSpacing.Space75)
+    val hasUnreadBadge = items.any { it.badgeCount > 0 && it.route != selectedRoute }
+    val badgePulse = if (reducedMotion || !hasUnreadBadge) {
+        1f
+    } else {
+        val infinite = rememberInfiniteTransition(label = "nav_badge_pulse")
+        infinite.animateFloat(
+            initialValue = 0.85f,
+            targetValue = 1.22f,
+            animationSpec = infiniteRepeatable(tween(900, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+            label = "nav_badge_scale",
+        ).value
+    }
 
     Box(
         modifier = modifier
@@ -659,7 +740,6 @@ fun LoveFloatingBottomBar(
         ) {
             items.forEach { item ->
                 val isSelected = item.route == selectedRoute
-                val reducedMotion = LoveTheme.reducedMotion
                 val bg by animateColorAsState(
                     targetValue = if (isSelected) colors.surfaceAccentSubtle else Color.Transparent,
                     animationSpec = tween(LoveMotion.ColorDurationMs, easing = LoveMotion.WeightedCurve),
@@ -689,16 +769,33 @@ fun LoveFloatingBottomBar(
                         )
                         .padding(vertical = LoveSpacing.Space50),
                 ) {
-                    LoveIcon(
-                        iconRes = item.iconRes,
-                        contentDescription = null,
-                        tint = fg,
-                        size = 20.dp,
-                        modifier = Modifier.graphicsLayer {
-                            scaleX = tabIconScale
-                            scaleY = tabIconScale
-                        },
-                    )
+                    Box(contentAlignment = Alignment.Center) {
+                        LoveIcon(
+                            iconRes = item.iconRes,
+                            contentDescription = if (item.badgeCount > 0) "${item.label}, ${item.badgeCount} new" else null,
+                            tint = fg,
+                            size = 20.dp,
+                            modifier = Modifier.graphicsLayer {
+                                scaleX = tabIconScale
+                                scaleY = tabIconScale
+                            },
+                        )
+                        if (item.badgeCount > 0 && !isSelected) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(start = 14.dp)
+                                    .size(9.dp)
+                                    .graphicsLayer {
+                                        scaleX = badgePulse
+                                        scaleY = badgePulse
+                                    }
+                                    .clip(CircleShape)
+                                    .background(colors.actionPrimary)
+                                    .border(1.5.dp, colors.surfacePrimary, CircleShape),
+                            )
+                        }
+                    }
                     Spacer(modifier = Modifier.height(LoveSpacing.Space25))
                     Text(
                         text = item.label,

@@ -2,8 +2,13 @@ package com.loveconnect.app.feature.home
 
 import android.graphics.BitmapFactory
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -76,6 +81,7 @@ import com.loveconnect.core.designsystem.components.LoveButton
 import com.loveconnect.core.designsystem.components.LoveButtonVariant
 import com.loveconnect.core.designsystem.components.LoveCard
 import com.loveconnect.core.designsystem.components.LoveIcon
+import com.loveconnect.core.designsystem.components.LoveOdometerText
 import com.loveconnect.core.designsystem.components.LoveStatusPill
 import com.loveconnect.core.designsystem.icons.LoveIcons
 import com.loveconnect.core.designsystem.theme.LoveTheme
@@ -248,8 +254,8 @@ fun HomeScreen(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column {
-                        Text(
-                            text = "${duration.totalDays}",
+                        LoveOdometerText(
+                            value = duration.totalDays.toInt(),
                             style = LoveTheme.type.monoHero,
                             color = colors.textPrimary,
                         )
@@ -461,6 +467,19 @@ fun HomeScreen(
 
                 Spacer(modifier = Modifier.height(LoveSpacing.Space100))
 
+                val reducedMotion = LoveTheme.reducedMotion
+                val idleBeat = if (reducedMotion) {
+                    1f
+                } else {
+                    val inf = rememberInfiniteTransition(label = "home_ecg_idle")
+                    inf.animateFloat(
+                        initialValue = 0.96f,
+                        targetValue = 1.12f,
+                        animationSpec = infiniteRepeatable(tween(920, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+                        label = "home_heart_beat",
+                    ).value
+                }
+                val ecgPath = remember { Path() }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -483,25 +502,31 @@ fun HomeScreen(
                     val subtle = colors.borderPrimary
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         val midY = size.height / 2f
-                        val p = Path().apply {
-                            moveTo(0f, midY)
-                            lineTo(size.width * 0.28f, midY)
-                            lineTo(size.width * 0.34f, midY - size.height * 0.16f)
-                            lineTo(size.width * 0.39f, midY + size.height * 0.14f)
-                            lineTo(size.width * 0.45f, midY - size.height * (0.34f + 0.12f * pulseProgress.value))
-                            lineTo(size.width * 0.51f, midY + size.height * 0.24f)
-                            lineTo(size.width * 0.56f, midY)
-                            lineTo(size.width, midY)
-                        }
+                        val peakScale = 0.34f + 0.14f * pulseProgress.value + (idleBeat - 1f) * 0.45f
+                        ecgPath.reset()
+                        ecgPath.moveTo(0f, midY)
+                        ecgPath.lineTo(size.width * 0.28f, midY)
+                        ecgPath.lineTo(size.width * 0.34f, midY - size.height * 0.16f)
+                        ecgPath.lineTo(size.width * 0.39f, midY + size.height * 0.14f)
+                        ecgPath.lineTo(size.width * 0.45f, midY - size.height * peakScale)
+                        ecgPath.lineTo(size.width * 0.51f, midY + size.height * 0.24f)
+                        ecgPath.lineTo(size.width * 0.56f, midY)
+                        ecgPath.lineTo(size.width, midY)
                         drawPath(
-                            path = p,
-                            color = if (pulseProgress.value > 0.05f) accent else subtle,
+                            path = ecgPath,
+                            color = if (pulseProgress.value > 0.05f) accent else accent.copy(alpha = 0.42f),
                             style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
                         )
                         if (pulseProgress.value > 0.02f) {
                             drawCircle(
-                                color = accent.copy(alpha = (1f - pulseProgress.value) * 0.45f),
-                                radius = 14.dp.toPx() + 34.dp.toPx() * pulseProgress.value,
+                                color = accent.copy(alpha = (1f - pulseProgress.value) * 0.50f),
+                                radius = 14.dp.toPx() + 38.dp.toPx() * pulseProgress.value,
+                                center = Offset(size.width * 0.48f, midY),
+                                style = Stroke(width = 2.dp.toPx()),
+                            )
+                            drawCircle(
+                                color = accent.copy(alpha = (1f - pulseProgress.value) * 0.28f),
+                                radius = 8.dp.toPx() + 24.dp.toPx() * pulseProgress.value,
                                 center = Offset(size.width * 0.48f, midY),
                                 style = Stroke(width = 1.5.dp.toPx()),
                             )
@@ -513,7 +538,17 @@ fun HomeScreen(
                         modifier = Modifier.fillMaxSize(),
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            LoveIcon(iconRes = LoveIcons.Heartbeat, contentDescription = null, tint = colors.textAccent, size = 24.dp)
+                            LoveIcon(
+                                iconRes = LoveIcons.Heartbeat,
+                                contentDescription = null,
+                                tint = colors.textAccent,
+                                size = 24.dp,
+                                modifier = Modifier.graphicsLayer {
+                                    val s = idleBeat + pulseProgress.value * 0.24f
+                                    scaleX = s
+                                    scaleY = s
+                                },
+                            )
                             Spacer(modifier = Modifier.width(LoveSpacing.Space75))
                             Text(text = "Tap for heartbeat", style = LoveTheme.type.body4, color = colors.textPrimary)
                         }
@@ -743,8 +778,12 @@ fun HomeScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(text = "Coming up next", style = LoveTheme.type.caption4, color = colors.textAccent)
                             Text(text = nextEvent.title, style = LoveTheme.type.title3, color = colors.textPrimary)
+                            val use24 = LocalUse24HourTime.current
+                            val prettyTime = remember(nextEvent.timeLabel, use24) {
+                                LoveTimeFormatter.formatStoredTimeLabel(nextEvent.timeLabel, use24)
+                            }
                             Text(
-                                text = "${nextEvent.dateIso} ${if (nextEvent.timeLabel.isNotBlank()) "· ${nextEvent.timeLabel}" else ""}",
+                                text = "${nextEvent.dateIso}${if (prettyTime.isNotBlank()) " · $prettyTime" else ""}",
                                 style = LoveTheme.type.monoCaption,
                                 color = colors.textSecondary,
                             )

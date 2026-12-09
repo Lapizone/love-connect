@@ -32,8 +32,8 @@ android {
         applicationId = "com.loveconnect.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 3
-        versionName = "1.0.2"
+        versionCode = 4
+        versionName = "1.0.3"
 
         buildConfigField("String", "GITHUB_UPDATES_REPO", "\"${localProp("loveconnect.githubUpdatesRepo", "Lapizone/love-connect")}\"")
         buildConfigField("String", "PUSH_RELAY_BASE_URL", "\"${localProp("loveconnect.pushRelayUrl", "")}\"")

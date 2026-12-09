@@ -70,6 +70,7 @@ import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -107,6 +108,7 @@ import com.loveconnect.app.feature.camera.decodeUprightBitmapFromStream
 import com.loveconnect.core.common.model.CallType
 import com.loveconnect.core.common.model.SurfaceSlot
 import com.loveconnect.core.common.model.VaultScope
+import com.loveconnect.core.common.streak.ChatStreakState
 import com.loveconnect.core.common.time.LoveTimeFormatter
 import com.loveconnect.core.crypto.TinkStreamingAeadDataSource
 import com.loveconnect.core.database.entity.MessageEntity
@@ -133,10 +135,21 @@ import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
+import java.time.LocalDate
 import kotlin.math.sin
 
 private val CHAT_REACTIONS = listOf("❤️", "🥰", "😂", "🫂", "🔥", "🥺")
 private const val MAX_KEYBOARD_MEDIA_BYTES = 12 * 1024 * 1024 // 12 MB ceiling for Gboard/IME GIFs
+
+private sealed interface ChatTimelineItem {
+    val stableKey: String
+    data class DayDivider(val dateIso: String, val label: String) : ChatTimelineItem {
+        override val stableKey: String = "day_$dateIso"
+    }
+    data class Bubble(val message: MessageEntity) : ChatTimelineItem {
+        override val stableKey: String = message.id
+    }
+}
 
 private fun readCappedBytes(stream: InputStream, maxBytes: Int): ByteArray? {
     val out = ByteArrayOutputStream()
@@ -169,12 +182,42 @@ fun ChatScreen(
     val tapFeedback = LocalLoveTapFeedback.current
     val profile by repository.profileFlow.collectAsStateWithLifecycle(initialValue = com.loveconnect.core.database.prefs.CoupleProfilePrefs())
     val messages by repository.messagesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val streakState by repository.chatStreakFlow.collectAsStateWithLifecycle(initialValue = ChatStreakState())
     val vaultItems by repository.vaultAllFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val vaultById = remember(vaultItems) { vaultItems.associateBy { it.id } }
+
+    // Build WhatsApp-style calendar day divider list (refreshes automatically past midnight!)
+    var minuteTick by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(60_000L)
+            minuteTick++
+        }
+    }
+    val today = remember(messages.size, minuteTick) { LocalDate.now() }
+    val timelineItems = remember(messages, today) {
+        buildList<ChatTimelineItem>(messages.size + 8) {
+            var lastDate: LocalDate? = null
+            messages.forEach { msg ->
+                val msgDate = LoveTimeFormatter.localDateForEpoch(msg.createdAtEpochMs)
+                if (msgDate != lastDate) {
+                    add(
+                        ChatTimelineItem.DayDivider(
+                            dateIso = msgDate.toString(),
+                            label = LoveTimeFormatter.formatChatDayDivider(msgDate, today),
+                        ),
+                    )
+                    lastDate = msgDate
+                }
+                add(ChatTimelineItem.Bubble(msg))
+            }
+        }
+    }
 
     val composerState = rememberTextFieldState()
     var viewOnceEnabled by remember { mutableStateOf(false) }
     var showGifTray by remember { mutableStateOf(false) }
+    var showStreakSheet by remember { mutableStateOf(false) }
     var gifCategory by remember { mutableStateOf(GifFeedCategory.REACTION_GIFS) }
     var gifSearchQuery by remember { mutableStateOf("") }
     var gifRefreshNonce by remember { mutableIntStateOf(0) }
@@ -183,16 +226,54 @@ fun ChatScreen(
 
     var viewingMediaMsg by remember { mutableStateOf<MessageEntity?>(null) }
     var reactingMessageId by remember { mutableStateOf<String?>(null) }
+    var expandedTimestampMessageId by remember { mutableStateOf<String?>(null) }
     var editingGalleryBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var burstEmoji by remember { mutableStateOf<String?>(null) }
+    var unreadWhileScrolledUp by remember { mutableIntStateOf(0) }
+    var lastObservedMsgId by remember { mutableStateOf<String?>(null) }
 
     val latestViewOnce by rememberUpdatedState(viewOnceEnabled)
     val latestPartnerName by rememberUpdatedState(profile.partnerName)
 
     val listState = rememberLazyListState()
-    LaunchedEffect(messages.size) {
-        if (messages.isNotEmpty()) {
-            listState.animateScrollToItem(messages.lastIndex)
+    val isNearBottom by remember(timelineItems.size) {
+        derivedStateOf {
+            if (timelineItems.isEmpty()) true
+            else {
+                val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                lastVisible >= timelineItems.lastIndex - 1
+            }
+        }
+    }
+
+    // Auto-scroll on open or when near bottom / user sends a message; if scrolled up when partner texts, light up the Jump-to-Latest button!
+    LaunchedEffect(timelineItems.size, messages.lastOrNull()?.id) {
+        val newest = messages.lastOrNull() ?: return@LaunchedEffect
+        val isFirstLoad = lastObservedMsgId == null
+        val isNewMessage = lastObservedMsgId != newest.id
+        lastObservedMsgId = newest.id
+
+        if (isFirstLoad) {
+            listState.scrollToItem(timelineItems.lastIndex)
+            unreadWhileScrolledUp = 0
+            repository.markChatReadUpTo(newest.createdAtEpochMs)
+        } else if (isNewMessage) {
+            if (isNearBottom || newest.isFromMe) {
+                listState.animateScrollToItem(timelineItems.lastIndex)
+                unreadWhileScrolledUp = 0
+                repository.markChatReadUpTo(newest.createdAtEpochMs)
+            } else {
+                unreadWhileScrolledUp += 1
+            }
+        }
+    }
+
+    // Clear unread dot & badge as soon as user scrolls back to the latest messages
+    LaunchedEffect(isNearBottom, messages.lastOrNull()?.createdAtEpochMs) {
+        if (isNearBottom) {
+            unreadWhileScrolledUp = 0
+            val newestTs = messages.lastOrNull()?.createdAtEpochMs ?: System.currentTimeMillis()
+            repository.markChatReadUpTo(newestTs)
         }
     }
 
@@ -439,6 +520,14 @@ fun ChatScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(LoveSpacing.Space50),
                     ) {
+                        ChatStreakFlameBadge(
+                            streakState = streakState,
+                            onClick = {
+                                tapFeedback()
+                                repository.sfx.playStreakSpark()
+                                showStreakSheet = true
+                            },
+                        )
                         SpringRoundIconBtn(
                             iconRes = LoveIcons.Phone,
                             contentDescription = "Voice call",
@@ -475,54 +564,140 @@ fun ChatScreen(
                         )
                     }
                 } else {
-                    LazyColumn(
-                        state = listState,
+                    Box(
                         modifier = Modifier
                             .weight(1f)
-                            .fillMaxWidth()
-                            .let { m ->
-                                if (reactingMessageId != null) {
-                                    m.clickable(
-                                        interactionSource = remember { MutableInteractionSource() },
-                                        indication = null,
-                                    ) { reactingMessageId = null }
-                                } else m
-                            },
-                        contentPadding = PaddingValues(horizontal = LoveSpacing.Space200, vertical = LoveSpacing.Space100),
-                        verticalArrangement = Arrangement.spacedBy(LoveSpacing.Space100),
+                            .fillMaxWidth(),
                     ) {
-                        items(messages, key = { it.id }) { msg ->
-                            ChatBubbleItem(
-                                message = msg,
-                                syncedVaultItem = msg.vaultItemId?.let { vaultById[it] },
-                                repository = repository,
-                                use24Hour = use24Hour,
-                                showReactionPicker = reactingMessageId == msg.id,
-                                onLongPressOpenPicker = {
-                                    repository.haptics.longPressPop()
-                                    repository.sfx.playLongPressPop()
-                                    reactingMessageId = if (reactingMessageId == msg.id) null else msg.id
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .let { m ->
+                                    if (reactingMessageId != null) {
+                                        m.clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null,
+                                        ) { reactingMessageId = null }
+                                    } else m
                                 },
-                                onDismissPicker = {
-                                    if (reactingMessageId != null) reactingMessageId = null
-                                },
-                                onSelectReaction = { emoji ->
-                                    reactingMessageId = null
-                                    val next = if (msg.reaction == emoji) null else emoji
-                                    if (next != null) burstEmoji = next
-                                    scope.launch { repository.reactToMessage(msg.id, next) }
-                                },
-                                onOpenMedia = {
-                                    reactingMessageId = null
-                                    if (msg.viewOnce && msg.viewedAtEpochMs != null) {
-                                        repository.showTopToast("Already viewed once")
-                                    } else if (!msg.vaultItemId.isNullOrBlank()) {
-                                        viewingMediaMsg = msg
-                                    } else {
-                                        onOpenVault()
+                            contentPadding = PaddingValues(horizontal = LoveSpacing.Space200, vertical = LoveSpacing.Space100),
+                            verticalArrangement = Arrangement.spacedBy(LoveSpacing.Space100),
+                        ) {
+                            items(timelineItems, key = { it.stableKey }) { entry ->
+                                when (entry) {
+                                    is ChatTimelineItem.DayDivider -> {
+                                        ChatDayDividerPill(label = entry.label)
                                     }
-                                },
+                                    is ChatTimelineItem.Bubble -> {
+                                        val msg = entry.message
+                                        ChatBubbleItem(
+                                            message = msg,
+                                            syncedVaultItem = msg.vaultItemId?.let { vaultById[it] },
+                                            repository = repository,
+                                            use24Hour = use24Hour,
+                                            showReactionPicker = reactingMessageId == msg.id,
+                                            showFullTimestamp = expandedTimestampMessageId == msg.id,
+                                            onTapToggleTimestamp = {
+                                                tapFeedback()
+                                                if (reactingMessageId != null) {
+                                                    reactingMessageId = null
+                                                } else {
+                                                    expandedTimestampMessageId =
+                                                        if (expandedTimestampMessageId == msg.id) null else msg.id
+                                                }
+                                            },
+                                            onLongPressOpenPicker = {
+                                                repository.haptics.longPressPop()
+                                                repository.sfx.playLongPressPop()
+                                                reactingMessageId = if (reactingMessageId == msg.id) null else msg.id
+                                            },
+                                            onSelectReaction = { emoji ->
+                                                reactingMessageId = null
+                                                val next = if (msg.reaction == emoji) null else emoji
+                                                if (next != null) burstEmoji = next
+                                                scope.launch { repository.reactToMessage(msg.id, next) }
+                                            },
+                                            onOpenMedia = {
+                                                reactingMessageId = null
+                                                if (msg.viewOnce && msg.viewedAtEpochMs != null) {
+                                                    repository.showTopToast("Already viewed once")
+                                                } else if (!msg.vaultItemId.isNullOrBlank()) {
+                                                    viewingMediaMsg = msg
+                                                } else {
+                                                    onOpenVault()
+                                                }
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Floating Scroll-to-Latest Arrow-Down Button (lights up with glow + unread badge when partner texts while you're scrolled up!)
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = !isNearBottom && timelineItems.isNotEmpty(),
+                            enter = scaleIn(
+                                initialScale = 0.7f,
+                                animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+                            ) + fadeIn(tween(150)),
+                            exit = scaleOut(targetScale = 0.7f, animationSpec = tween(120)) + fadeOut(tween(120)),
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(end = LoveSpacing.Space200, bottom = LoveSpacing.Space100),
+                        ) {
+                            val hasNew = unreadWhileScrolledUp > 0
+                            val jumpInteraction = remember { MutableInteractionSource() }
+                            val jumpPressed by jumpInteraction.collectIsPressedAsState()
+                            val jumpScale by animateFloatAsState(
+                                targetValue = if (jumpPressed && !reducedMotion) 0.88f else 1f,
+                                animationSpec = if (reducedMotion) tween(0) else spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium),
+                                label = "jump_bottom_scale",
                             )
+                            Box(contentAlignment = Alignment.Center) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    modifier = Modifier
+                                        .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                                        .graphicsLayer { scaleX = jumpScale; scaleY = jumpScale }
+                                        .clip(RoundedCornerShape(LoveRadius.Full))
+                                        .background(if (hasNew) colors.actionPrimary else colors.surfacePrimary.copy(alpha = 0.96f))
+                                        .border(
+                                            width = if (hasNew) 2.dp else 1.dp,
+                                            color = if (hasNew) colors.textOnAction.copy(alpha = 0.45f) else colors.borderAction,
+                                            shape = RoundedCornerShape(LoveRadius.Full),
+                                        )
+                                        .clickable(
+                                            interactionSource = jumpInteraction,
+                                            indication = ripple(bounded = true, color = if (hasNew) colors.textOnAction else colors.textAccent),
+                                        ) {
+                                            tapFeedback()
+                                            unreadWhileScrolledUp = 0
+                                            scope.launch {
+                                                if (timelineItems.isNotEmpty()) {
+                                                    listState.animateScrollToItem(timelineItems.lastIndex)
+                                                }
+                                                messages.lastOrNull()?.let { repository.markChatReadUpTo(it.createdAtEpochMs) }
+                                            }
+                                        }
+                                        .padding(horizontal = if (hasNew) 12.dp else 11.dp, vertical = 10.dp),
+                                ) {
+                                    if (hasNew) {
+                                        Text(
+                                            text = if (unreadWhileScrolledUp > 9) "9+ new" else "$unreadWhileScrolledUp new",
+                                            style = LoveTheme.type.buttonXsm,
+                                            color = colors.textOnAction,
+                                        )
+                                    }
+                                    LoveIcon(
+                                        iconRes = LoveIcons.ArrowDown,
+                                        contentDescription = if (hasNew) "Jump to $unreadWhileScrolledUp new messages" else "Jump to latest message",
+                                        tint = if (hasNew) colors.textOnAction else colors.textAccent,
+                                        size = 18.dp,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -887,6 +1062,16 @@ fun ChatScreen(
             // Floating Reaction Particle Burst
             ReactionBurstOverlay(emoji = burstEmoji, onDone = { burstEmoji = null })
 
+            // Interactive TikTok-Style Chat Streak Evolution Modal
+            if (showStreakSheet) {
+                StreakMilestonesOverlay(
+                    streakState = streakState,
+                    partnerName = profile.partnerName,
+                    onRekindle = { scope.launch { repository.rekindleChatStreak() } },
+                    onDismiss = { showStreakSheet = false },
+                )
+            }
+
             // Inline Photo/Video Lightbox right inside Chat
             val activeMsg = viewingMediaMsg
             if (activeMsg != null) {
@@ -1126,6 +1311,45 @@ private fun ChatEncryptedMediaLightbox(
     }
 }
 
+@Composable
+private fun ChatDayDividerPill(label: String) {
+    val colors = LoveTheme.colors
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = LoveSpacing.Space50),
+    ) {
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .height(1.dp)
+                .background(colors.borderSubtle.copy(alpha = 0.55f)),
+        )
+        Box(
+            modifier = Modifier
+                .padding(horizontal = LoveSpacing.Space100)
+                .clip(RoundedCornerShape(LoveRadius.Full))
+                .background(colors.surfacePrimary.copy(alpha = 0.90f))
+                .border(1.dp, colors.borderSubtle, RoundedCornerShape(LoveRadius.Full))
+                .padding(horizontal = LoveSpacing.Space100, vertical = 4.dp),
+        ) {
+            Text(
+                text = label,
+                style = LoveTheme.type.caption5,
+                color = colors.textSecondary,
+            )
+        }
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .height(1.dp)
+                .background(colors.borderSubtle.copy(alpha = 0.55f)),
+        )
+    }
+}
+
 @kotlin.OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ChatBubbleItem(
@@ -1134,8 +1358,9 @@ private fun ChatBubbleItem(
     repository: LoveRepository,
     use24Hour: Boolean,
     showReactionPicker: Boolean,
+    showFullTimestamp: Boolean,
+    onTapToggleTimestamp: () -> Unit,
     onLongPressOpenPicker: () -> Unit,
-    onDismissPicker: () -> Unit,
     onSelectReaction: (String) -> Unit,
     onOpenMedia: () -> Unit,
 ) {
@@ -1143,6 +1368,9 @@ private fun ChatBubbleItem(
     val reducedMotion = LoveTheme.reducedMotion
     val timeStr = remember(message.createdAtEpochMs, use24Hour) {
         LoveTimeFormatter.formatEpochTime(message.createdAtEpochMs, use24Hour)
+    }
+    val fullDateTimeStr = remember(message.createdAtEpochMs, use24Hour) {
+        LoveTimeFormatter.formatFullDateTime(message.createdAtEpochMs, use24Hour)
     }
     val alignEnd = message.isFromMe
     val isMedia = message.msgType == "photo" || message.msgType == "video"
@@ -1236,7 +1464,7 @@ private fun ChatBubbleItem(
                         if (isMedia || (isEncryptedGif && message.viewOnce)) {
                             onOpenMedia()
                         } else {
-                            onDismissPicker()
+                            onTapToggleTimestamp()
                         }
                     },
                     onLongClick = { onLongPressOpenPicker() },
@@ -1330,7 +1558,13 @@ private fun ChatBubbleItem(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onTapToggleTimestamp,
+                        ),
                 ) {
                     Text(text = timeStr, style = LoveTheme.type.monoCaption, color = colors.textTertiary)
                     AnimatedVisibility(
@@ -1357,6 +1591,20 @@ private fun ChatBubbleItem(
                     }
                 }
             }
+        }
+
+        // Animated full date & time details revealed on tapping a message bubble
+        AnimatedVisibility(
+            visible = showFullTimestamp && fullDateTimeStr.isNotBlank(),
+            enter = expandVertically(tween(170)) + fadeIn(tween(160)),
+            exit = shrinkVertically(tween(140)) + fadeOut(tween(120)),
+        ) {
+            Text(
+                text = "Sent $fullDateTimeStr",
+                style = LoveTheme.type.caption5,
+                color = colors.textTertiary,
+                modifier = Modifier.padding(top = 4.dp, start = 8.dp, end = 8.dp),
+            )
         }
     }
 }

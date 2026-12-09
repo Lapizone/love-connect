@@ -1,17 +1,22 @@
 package com.loveconnect.core.common.time
 
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /**
- * Unified 12-hour (AM/PM default) and 24-hour time formatting across Love Connect.
+ * Unified 12-hour (AM/PM default) and 24-hour time formatting + WhatsApp-style chat day dividers.
  */
 object LoveTimeFormatter {
 
     private val FMT_12H = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
     private val FMT_24H = DateTimeFormatter.ofPattern("HH:mm", Locale.US)
+    private val FMT_FULL_12H = DateTimeFormatter.ofPattern("EEE, MMM d, yyyy · h:mm a", Locale.US)
+    private val FMT_FULL_24H = DateTimeFormatter.ofPattern("EEE, MMM d, yyyy · HH:mm", Locale.US)
+    private val FMT_DIVIDER_SAME_YEAR = DateTimeFormatter.ofPattern("EEE, MMM d", Locale.US)
+    private val FMT_DIVIDER_OTHER_YEAR = DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US)
     private val STORED_24H_RE = Regex("^(\\d{1,2}):(\\d{2})$")
     private val STORED_12H_RE = Regex("^(\\d{1,2}):(\\d{2})\\s*([AaPp][Mm])$")
 
@@ -38,6 +43,42 @@ object LoveTimeFormatter {
         if (epochMs <= 0L) return ""
         val zdt = Instant.ofEpochMilli(epochMs).atZone(zoneId)
         return zdt.format(if (use24Hour) FMT_24H else FMT_12H)
+    }
+
+    /**
+     * Full human-readable date and time shown when tapping a chat message bubble
+     * (e.g. "Wed, Dec 9, 2026 · 8:15 PM" or "Wed, Dec 9, 2026 · 20:15").
+     */
+    fun formatFullDateTime(
+        epochMs: Long,
+        use24Hour: Boolean = false,
+        zoneId: ZoneId = ZoneId.systemDefault(),
+    ): String {
+        if (epochMs <= 0L) return ""
+        val zdt = Instant.ofEpochMilli(epochMs).atZone(zoneId)
+        return zdt.format(if (use24Hour) FMT_FULL_24H else FMT_FULL_12H)
+    }
+
+    fun localDateForEpoch(
+        epochMs: Long,
+        zoneId: ZoneId = ZoneId.systemDefault(),
+    ): LocalDate = Instant.ofEpochMilli(epochMs).atZone(zoneId).toLocalDate()
+
+    /**
+     * WhatsApp-style calendar day divider label:
+     *  - "Today" for the current calendar day
+     *  - "Yesterday" for the previous calendar day
+     *  - "Mon, Dec 7" for earlier dates in the same year
+     *  - "Dec 7, 2025" for dates in a previous year
+     */
+    fun formatChatDayDivider(
+        date: LocalDate,
+        today: LocalDate = LocalDate.now(),
+    ): String = when {
+        date == today -> "Today"
+        date == today.minusDays(1) -> "Yesterday"
+        date.year == today.year -> date.format(FMT_DIVIDER_SAME_YEAR)
+        else -> date.format(FMT_DIVIDER_OTHER_YEAR)
     }
 
     /**

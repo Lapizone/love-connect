@@ -21,6 +21,22 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+# Auto-locate JDK 17+ if default PATH resolves to an older JVM (e.g. JRE 8)
+if (-not $env:JAVA_HOME -or -not (Test-Path (Join-Path $env:JAVA_HOME "bin\javac.exe"))) {
+    $jdkCandidates = @(
+        "$env:LOCALAPPDATA\Programs\EclipseAdoptium\jdk-17",
+        "$env:LOCALAPPDATA\Programs\EclipseAdoptium\jdk-21",
+        "C:\Program Files\Android\Android Studio\jbr",
+        "C:\Program Files\Eclipse Adoptium\jdk-17*",
+        "C:\Program Files\Java\jdk-17*"
+    )
+    $foundJdk = $jdkCandidates | ForEach-Object { Get-Item $_ -ErrorAction SilentlyContinue } | Select-Object -First 1 -ExpandProperty FullName
+    if ($foundJdk) {
+        $env:JAVA_HOME = $foundJdk
+        $env:PATH = "$foundJdk\bin;$env:PATH"
+    }
+}
+
 $repoRoot = Resolve-Path "$PSScriptRoot\.."
 $gradleFile = Join-Path $repoRoot "app\build.gradle.kts"
 $gradleText = Get-Content $gradleFile -Raw

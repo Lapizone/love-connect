@@ -129,6 +129,8 @@ fun SettingsScreen(
     var notifSoundUri by remember { mutableStateOf(profile.notificationSoundUri) }
     var showBloom by remember { mutableStateOf(profile.showBloomCompanion) }
     var use24HourTime by remember { mutableStateOf(profile.use24HourTime) }
+    var showPet by remember { mutableStateOf(profile.showPetCompanion) }
+    var tapEffects by remember { mutableStateOf(profile.screenTapEffectsEnabled) }
     var partnerEmail by remember { mutableStateOf(profile.partnerGoogleEmail) }
 
     var hasNotifPerm by remember {
@@ -201,7 +203,16 @@ fun SettingsScreen(
             if (!token.isNullOrBlank()) {
                 scope.launch {
                     repository.connectGoogleDriveVault(token, partnerEmail)
-                        .onSuccess { repository.showTopToast("5 TB Shared Google Drive connected!") }
+                        .onSuccess {
+                            val syncRes = repository.syncAllPendingVaultItemsToDrive(token).getOrNull()
+                            val msg = when {
+                                syncRes == null -> "5 TB Shared Google Drive connected!"
+                                syncRes.second == 0 && syncRes.first > 0 -> "Backed up ${syncRes.first} items to 5 TB Drive!"
+                                syncRes.second == 0 -> "5 TB Shared Google Drive synced!"
+                                else -> "Backed up ${syncRes.first} (${syncRes.second} pending)"
+                            }
+                            repository.showTopToast(msg)
+                        }
                         .onFailure { repository.showTopToast(it.message ?: "Drive setup failed", isError = true) }
                 }
             } else {
@@ -250,6 +261,8 @@ fun SettingsScreen(
         notifSoundUri = profile.notificationSoundUri
         showBloom = profile.showBloomCompanion
         use24HourTime = profile.use24HourTime
+        showPet = profile.showPetCompanion
+        tapEffects = profile.screenTapEffectsEnabled
         if (partnerEmail.isBlank()) partnerEmail = profile.partnerGoogleEmail
     }
 
@@ -521,7 +534,7 @@ fun SettingsScreen(
                 )
                 SettingsToggleRow(
                     title = "Sound effects (SFX)",
-                    subtitle = "Play custom tap chimes, pops, heartbeats, and shutter clicks.",
+                    subtitle = "Play custom tap chimes, pops, heartbeats, dog barks, and shutter clicks.",
                     checked = soundEffects,
                     onCheckedChange = {
                         soundEffects = it
@@ -529,6 +542,25 @@ fun SettingsScreen(
                         if (it) repository.sfx.playPackPreview(sfxPack)
                         scope.launch {
                             repository.prefs.updateProfile { p -> p.copy(soundEffectsEnabled = it) }
+                        }
+                    },
+                )
+                if (soundEffects && repository.sfx.isDeviceAudioMuted()) {
+                    Text(
+                        text = "Tip: Your phone's Media & Ring volumes are both muted. Turn either one up to hear your custom sound pack.",
+                        style = LoveTheme.type.caption5,
+                        color = colors.warning,
+                        modifier = Modifier.padding(bottom = LoveSpacing.Space50),
+                    )
+                }
+                SettingsToggleRow(
+                    title = "Tap sparkle effects everywhere",
+                    subtitle = "Show floating mini hearts and sparkles whenever you tap anywhere on screen.",
+                    checked = tapEffects,
+                    onCheckedChange = {
+                        tapEffects = it
+                        scope.launch {
+                            repository.prefs.updateProfile { p -> p.copy(screenTapEffectsEnabled = it) }
                         }
                     },
                 )
@@ -608,7 +640,16 @@ fun SettingsScreen(
                             when (val res = GoogleDriveAuthHelper.authorize(context)) {
                                 is DriveAuthResult.Authorized -> {
                                     repository.connectGoogleDriveVault(res.accessToken, partnerEmail)
-                                        .onSuccess { repository.showTopToast("5 TB Shared Google Drive synced!") }
+                                        .onSuccess {
+                                            val syncRes = repository.syncAllPendingVaultItemsToDrive(res.accessToken).getOrNull()
+                                            val msg = when {
+                                                syncRes == null -> "5 TB Shared Google Drive synced!"
+                                                syncRes.second == 0 && syncRes.first > 0 -> "Backed up ${syncRes.first} remaining to 5 TB Drive!"
+                                                syncRes.second == 0 -> "All Vault items backed up on 5 TB Drive!"
+                                                else -> "Backed up ${syncRes.first} (${syncRes.second} pending)"
+                                            }
+                                            repository.showTopToast(msg)
+                                        }
                                         .onFailure { repository.showTopToast(it.message ?: "Drive error", isError = true) }
                                 }
                                 is DriveAuthResult.NeedsConsent -> {
@@ -656,6 +697,17 @@ fun SettingsScreen(
             LoveCard(outerRadius = LoveRadius.R24, modifier = Modifier.fillMaxWidth()) {
                 Text(text = "Privacy & atmosphere", style = LoveTheme.type.title2, color = colors.textPrimary)
                 Spacer(modifier = Modifier.height(LoveSpacing.Space100))
+                SettingsToggleRow(
+                    title = "Show growing couple dog overlay",
+                    subtitle = "Floating puppy companion across all pages that talks, grows daily, and plays tricks.",
+                    checked = showPet,
+                    onCheckedChange = {
+                        showPet = it
+                        scope.launch {
+                            repository.prefs.updateProfile { p -> p.copy(showPetCompanion = it) }
+                        }
+                    },
+                )
                 SettingsToggleRow(
                     title = "Show Shared Bloom on Us",
                     subtitle = "Gentle living plant on your home screen that grows with your daily moments.",
@@ -877,6 +929,8 @@ fun SettingsScreen(
                             notificationSoundUri = notifSoundUri,
                             showBloomCompanion = showBloom,
                             use24HourTime = use24HourTime,
+                            showPetCompanion = showPet,
+                            screenTapEffectsEnabled = tapEffects,
                         )
                         repository.sfx.playCelebration()
                         repository.showTopToast("Settings saved")

@@ -45,6 +45,7 @@ object LoveIcons {
     @DrawableRes val Minus = R.drawable.ic_ph_minus
     @DrawableRes val Close = R.drawable.ic_ph_x
     @DrawableRes val ArrowLeft = R.drawable.ic_ph_arrow_left
+    @DrawableRes val ArrowDown = R.drawable.ic_ph_arrow_down
     @DrawableRes val CaretRight = R.drawable.ic_ph_caret_right
     @DrawableRes val More = R.drawable.ic_ph_dots_three
     @DrawableRes val Download = R.drawable.ic_ph_download_simple

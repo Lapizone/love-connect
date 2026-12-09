@@ -110,6 +110,7 @@ fun VaultScreen(
     var vaultUnlocked by remember { mutableStateOf(false) }
     var authErrorMsg by remember { mutableStateOf<String?>(null) }
     var authAttemptTrigger by remember { mutableStateOf(0) }
+    var syncingPendingDrive by remember { mutableStateOf(false) }
     val lifecycleOwner = LocalLifecycleOwner.current
 
     // Enforce FLAG_SECURE whenever Vault screen is open (blocks screenshots & Recents thumbnail leak)
@@ -190,12 +191,23 @@ fun VaultScreen(
             val token = GoogleDriveAuthHelper.extractTokenFromConsentResult(context, result.data)
             if (!token.isNullOrBlank()) {
                 scope.launch {
+                    syncingPendingDrive = true
                     repository.connectGoogleDriveVault(token)
-                        .onSuccess { repository.showTopToast("5 TB Shared Google Drive connected!") }
+                        .onSuccess {
+                            val res = repository.syncAllPendingVaultItemsToDrive(token).getOrNull()
+                            val msg = when {
+                                res == null -> "5 TB Shared Google Drive connected!"
+                                res.second == 0 && res.first > 0 -> "Backed up ${res.first} item${if (res.first == 1) "" else "s"} to 5 TB Drive!"
+                                res.second == 0 -> "All Vault items are backed up on 5 TB Drive!"
+                                else -> "Backed up ${res.first} item${if (res.first == 1) "" else "s"} (${res.second} still pending)"
+                            }
+                            repository.showTopToast(msg)
+                        }
                         .onFailure { repository.showTopToast("Drive setup failed: ${it.message}", isError = true) }
+                    syncingPendingDrive = false
                 }
             } else {
-                repository.showTopToast("Google Drive consent succeeded — please retry", isError = true)
+                repository.showTopToast("Google Drive consent succeeded, please retry", isError = true)
             }
         } else {
             repository.showTopToast("Google Drive consent cancelled")
@@ -204,10 +216,20 @@ fun VaultScreen(
 
     fun triggerDriveConnect() {
         scope.launch {
+            syncingPendingDrive = true
             when (val res = GoogleDriveAuthHelper.authorize(context)) {
                 is DriveAuthResult.Authorized -> {
                     repository.connectGoogleDriveVault(res.accessToken)
-                        .onSuccess { repository.showTopToast("5 TB Shared Google Drive connected!") }
+                        .onSuccess {
+                            val syncRes = repository.syncAllPendingVaultItemsToDrive(res.accessToken).getOrNull()
+                            val msg = when {
+                                syncRes == null -> "5 TB Shared Google Drive connected!"
+                                syncRes.second == 0 && syncRes.first > 0 -> "Backed up ${syncRes.first} remaining to 5 TB Drive!"
+                                syncRes.second == 0 -> "All Vault items are backed up on 5 TB Drive!"
+                                else -> "Backed up ${syncRes.first} (${syncRes.second} still waiting on partner file)"
+                            }
+                            repository.showTopToast(msg)
+                        }
                         .onFailure { repository.showTopToast("Drive error: ${it.message}", isError = true) }
                 }
                 is DriveAuthResult.NeedsConsent -> {
@@ -217,6 +239,7 @@ fun VaultScreen(
                     repository.showTopToast(res.message, isError = true)
                 }
             }
+            syncingPendingDrive = false
         }
     }
 
@@ -243,6 +266,18 @@ fun VaultScreen(
     }
     val filtered = remember(nonViewOnceItems, selectedScope) {
         nonViewOnceItems.filter { it.scope == selectedScope.name }
+    }
+
+    // Best-effort silent backfill once on entering Vault (not keyed on unbackedCount so it never self-cancels mid-upload!)
+    LaunchedEffect(vaultUnlocked, profile.driveConnected) {
+        if (vaultUnlocked && profile.driveConnected) {
+            syncingPendingDrive = true
+            try {
+                repository.syncAllPendingVaultItemsToDrive()
+            } finally {
+                syncingPendingDrive = false
+            }
+        }
     }
 
     LoveBackgroundCanvas(slot = SurfaceSlot.SPACE) {
@@ -355,6 +390,8 @@ fun VaultScreen(
                 VaultStorageSummaryCard(
                     summary = storageSummary,
                     driveConnected = profile.driveConnected,
+                    syncingPending = syncingPendingDrive,
+                    onSyncRemaining = { triggerDriveConnect() },
                 )
 
                 // 3 Vault Scope Tabs (Shared / My Private / For Partner)
@@ -430,6 +467,8 @@ fun VaultScreen(
 private fun VaultStorageSummaryCard(
     summary: VaultStorageSummary,
     driveConnected: Boolean,
+    syncingPending: Boolean = false,
+    onSyncRemaining: () -> Unit = {},
 ) {
     val colors = LoveTheme.colors
     val typeLine = buildList {
@@ -538,15 +577,33 @@ private fun VaultStorageSummaryCard(
         }
 
         Spacer(modifier = Modifier.height(LoveSpacing.Space75))
-        Text(
-            text = if (driveConnected) {
-                "5 TB Family Drive: ${summary.cloudBackedItems} of ${summary.totalItems} backed up"
-            } else {
-                "Connect 5 TB Family Drive above to back up full videos & photos"
-            },
-            style = LoveTheme.type.caption5,
-            color = if (driveConnected) colors.success else colors.textTertiary,
-        )
+        val pendingCount = (summary.totalItems - summary.cloudBackedItems).coerceAtLeast(0)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(
+                text = when {
+                    !driveConnected -> "Connect 5 TB Family Drive above to back up full videos & photos"
+                    syncingPending -> "Backing up remaining items to 5 TB Family Drive…"
+                    pendingCount == 0 && summary.totalItems > 0 -> "5 TB Family Drive: All ${summary.totalItems} backed up"
+                    else -> "5 TB Family Drive: ${summary.cloudBackedItems} of ${summary.totalItems} backed up"
+                },
+                style = LoveTheme.type.caption5,
+                color = if (driveConnected && pendingCount == 0) colors.success else if (driveConnected) colors.warning else colors.textTertiary,
+                modifier = Modifier.weight(1f),
+            )
+            if (driveConnected && pendingCount > 0 && !syncingPending) {
+                Spacer(modifier = Modifier.width(LoveSpacing.Space75))
+                LoveStatusPill(
+                    label = "Back up $pendingCount",
+                    iconRes = LoveIcons.CloudCheck,
+                    tone = colors.textAccent,
+                    modifier = Modifier.clickable { onSyncRemaining() },
+                )
+            }
+        }
     }
 }
 

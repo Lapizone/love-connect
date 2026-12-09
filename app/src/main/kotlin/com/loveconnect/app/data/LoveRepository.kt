@@ -32,6 +32,11 @@ import com.loveconnect.core.common.model.SfxSoundPack
 import com.loveconnect.core.common.model.SurfaceSlot
 import com.loveconnect.core.common.model.SurfaceWallpaperConfig
 import com.loveconnect.core.common.model.VaultScope
+import com.loveconnect.core.common.pet.CouplePetEngine
+import com.loveconnect.core.common.pet.CouplePetState
+import com.loveconnect.core.common.pet.PetTrick
+import com.loveconnect.core.common.streak.ChatStreakEngine
+import com.loveconnect.core.common.streak.ChatStreakState
 import com.loveconnect.core.common.time.GpsPausePolicy
 import com.loveconnect.core.common.time.MonthEndPolicy
 import com.loveconnect.core.crypto.CoupleCryptoEngine
@@ -86,11 +91,18 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -122,6 +134,13 @@ data class TopToastEvent(
     val id: String = UUID.randomUUID().toString(),
     val message: String,
     val isError: Boolean = false,
+)
+
+data class PetPulseEvent(
+    val id: String = UUID.randomUUID().toString(),
+    val trigger: String,
+    val customLine: String? = null,
+    val animAction: String = "hop", // hop, bark, treat, rub, spin, celebrate
 )
 
 @Serializable
@@ -168,6 +187,8 @@ class LoveRepository @Inject constructor(
 
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val syncScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val driveBackfillMutex = Mutex()
+    private val vaultDriveIdsMapSerializer = MapSerializer(String.serializer(), String.serializer())
     private val syncLock = Any()
     private val inFlightDownloads = ConcurrentHashMap<String, Deferred<VaultItemEntity>>()
     private var liveSyncJob: Job? = null
@@ -232,11 +253,17 @@ class LoveRepository @Inject constructor(
     val celebrationEvents: SharedFlow<CelebrationEvent> = _celebrationEvents.asSharedFlow()
     private val _topToastEvents = MutableSharedFlow<TopToastEvent>(extraBufferCapacity = 16)
     val topToastEvents: SharedFlow<TopToastEvent> = _topToastEvents.asSharedFlow()
+    private val _petPulseEvents = MutableSharedFlow<PetPulseEvent>(extraBufferCapacity = 16)
+    val petPulseEvents: SharedFlow<PetPulseEvent> = _petPulseEvents.asSharedFlow()
     val callState: StateFlow<ActiveCallState> = callManager.callState
 
     fun showTopToast(message: String, isError: Boolean = false) {
         if (message.isBlank()) return
         _topToastEvents.tryEmit(TopToastEvent(message = message, isError = isError))
+    }
+
+    fun emitPetPulse(trigger: String, customLine: String? = null, animAction: String = "hop") {
+        _petPulseEvents.tryEmit(PetPulseEvent(trigger = trigger, customLine = customLine, animAction = animAction))
     }
 
     init {
@@ -289,6 +316,69 @@ class LoveRepository @Inject constructor(
     val profileFlow: Flow<CoupleProfilePrefs> = prefs.profileFlow
 
     val messagesFlow: Flow<List<MessageEntity>> = db.messageDao().observeAll()
+    val unreadChatCountFlow: Flow<Int> = combine(messagesFlow, profileFlow) { msgs, profile ->
+        val cutoff = profile.lastReadChatEpochMs
+        if (cutoff <= 0L) {
+            // Only treat partner messages arriving AFTER the user opens the app as unread when first upgrading
+            0
+        } else {
+            msgs.count { !it.isFromMe && it.createdAtEpochMs > cutoff }
+        }
+    }.distinctUntilChanged()
+
+    val chatStreakFlow: Flow<ChatStreakState> = profileFlow.map { profile ->
+        parseChatStreak(profile.chatStreakJson)
+    }.distinctUntilChanged()
+
+    val couplePetFlow: Flow<CouplePetState> = profileFlow.map { profile ->
+        parseCouplePet(profile.couplePetJson)
+    }.distinctUntilChanged()
+
+    private fun parseChatStreak(raw: String): ChatStreakState =
+        if (raw.isBlank()) ChatStreakState()
+        else runCatching { json.decodeFromString(ChatStreakState.serializer(), raw) }.getOrDefault(ChatStreakState())
+
+    private fun parseCouplePet(raw: String): CouplePetState =
+        if (raw.isBlank()) CouplePetState(adoptedAtEpochMs = System.currentTimeMillis(), anchorEpochMs = System.currentTimeMillis())
+        else runCatching { json.decodeFromString(CouplePetState.serializer(), raw) }.getOrDefault(
+            CouplePetState(adoptedAtEpochMs = System.currentTimeMillis(), anchorEpochMs = System.currentTimeMillis()),
+        )
+
+    suspend fun markChatReadUpTo(epochMs: Long) {
+        if (epochMs <= 0L) return
+        prefs.updateProfile { p ->
+            if (epochMs > p.lastReadChatEpochMs) p.copy(lastReadChatEpochMs = epochMs) else p
+        }
+    }
+
+    suspend fun initializeLastReadIfUnset() {
+        val msgs = db.messageDao().observeAll().first()
+        val myUid = syncEngine.currentUid ?: "me"
+        val now = System.currentTimeMillis()
+        val today = LocalDate.now()
+        prefs.updateProfile { p ->
+            var next = p
+            if (next.lastReadChatEpochMs <= 0L) {
+                val latest = msgs.maxOfOrNull { it.createdAtEpochMs } ?: now
+                next = next.copy(lastReadChatEpochMs = latest)
+            }
+            if (next.chatStreakJson.isBlank() && msgs.isNotEmpty()) {
+                val bootstrapped = ChatStreakEngine.bootstrapFromHistory(
+                    current = ChatStreakState(),
+                    messageEpochsAndFromMe = msgs.map { it.createdAtEpochMs to it.isFromMe },
+                    myUid = myUid,
+                    partnerUid = next.partnerUid.ifBlank { "partner" },
+                    today = today,
+                )
+                next = next.copy(chatStreakJson = json.encodeToString(ChatStreakState.serializer(), bootstrapped))
+            }
+            if (next.couplePetJson.isBlank()) {
+                val initialPet = CouplePetState(adoptedAtEpochMs = now, anchorEpochMs = now, updatedAtEpochMs = now)
+                next = next.copy(couplePetJson = json.encodeToString(CouplePetState.serializer(), initialPet))
+            }
+            next
+        }
+    }
     val vaultAllFlow: Flow<List<VaultItemEntity>> = db.vaultDao().observeAll()
     val calendarEventsFlow: Flow<List<CalendarEventEntity>> = db.calendarDao().observeAll()
     val healthLogsFlow: Flow<List<HealthDailyLogEntity>> = db.healthDao().observeAllLogs()
@@ -591,8 +681,14 @@ class LoveRepository @Inject constructor(
                             if (isNewRemote) {
                                 sfx.playMessageReceived()
                                 haptics.tick()
+                                launch { recordChatStreakActivity(dto.senderUid, dto.createdAtEpochMs) }
+                                emitPetPulse(
+                                    trigger = "message_received",
+                                    customLine = "${latestProfile.partnerName} just texted! *happy tail wag*",
+                                    animAction = "hop",
+                                )
                                 val preview = when (dto.msgType) {
-                                    "gif" -> "Sent a GIF"
+                                    "gif", "gif_vault" -> "Sent a GIF"
                                     "photo" -> "Sent a photo"
                                     "video" -> "Sent a video"
                                     else -> dto.bodyText
@@ -1272,6 +1368,83 @@ class LoveRepository @Inject constructor(
                         }
                     }
                 }
+
+                // Live E2EE Synced TikTok-Style Chat Streak across both phones
+                launch {
+                    syncEngine.observeGameState("chat_streak").collect { raw ->
+                        runCatching { json.decodeFromString(ChatStreakState.serializer(), raw) }
+                            .onSuccess { remote ->
+                                prefs.updateProfile { p ->
+                                    val merged = ChatStreakEngine.merge(parseChatStreak(p.chatStreakJson), remote)
+                                    p.copy(chatStreakJson = json.encodeToString(ChatStreakState.serializer(), merged))
+                                }
+                            }
+                    }
+                }
+
+                // Live E2EE Synced Vault Drive File IDs (allows partner backfill to sync driveFileId back cleanly!)
+                launch {
+                    syncEngine.observeGameState("vault_drive_ids").collect { raw ->
+                        runCatching { json.decodeFromString(vaultDriveIdsMapSerializer, raw) }
+                            .onSuccess { idMap ->
+                                idMap.forEach { (vaultId, driveId) ->
+                                    if (GoogleDriveVaultStore.isValidDriveId(driveId)) {
+                                        val existing = db.vaultDao().getById(vaultId)
+                                        if (existing != null && existing.driveFileId.isNullOrBlank()) {
+                                            db.vaultDao().upsert(existing.copy(driveFileId = driveId))
+                                        }
+                                    }
+                                }
+                            }
+                    }
+                }
+
+                // Live E2EE Synced Couple Companion Dog Pet across both phones
+                launch {
+                    syncEngine.observeGameState("pet_dog").collect { raw ->
+                        runCatching { json.decodeFromString(CouplePetState.serializer(), raw) }
+                            .onSuccess { remote ->
+                                var prevPetSnapshot = CouplePetState()
+                                var mergedSnapshot = remote
+                                var partnerNameSnap = "Partner"
+                                var discreetSnap = true
+                                var notifUriSnap = ""
+                                prefs.updateProfile { p ->
+                                    prevPetSnapshot = parseCouplePet(p.couplePetJson)
+                                    mergedSnapshot = CouplePetEngine.merge(prevPetSnapshot, remote)
+                                    partnerNameSnap = p.partnerName
+                                    discreetSnap = p.discreetLockscreenNotifs
+                                    notifUriSnap = p.notificationSoundUri
+                                    p.copy(couplePetJson = json.encodeToString(CouplePetState.serializer(), mergedSnapshot))
+                                }
+                                val isFromPartner = if (remote.lastActionByUid.isNotBlank()) {
+                                    remote.lastActionByUid != myUid
+                                } else {
+                                    remote.lastActionByName.isNotBlank() &&
+                                        !remote.lastActionByName.equals(prefs.profileFlow.first().myName, ignoreCase = true)
+                                }
+                                if (remote.lastActionEpochMs > prevPetSnapshot.lastActionEpochMs &&
+                                    remote.lastActionEpochMs >= syncStartedAtMs &&
+                                    isFromPartner
+                                ) {
+                                    sfx.playPetHappy()
+                                    haptics.lightTap()
+                                    emitPetPulse(
+                                        trigger = "partner_pet_care",
+                                        customLine = "${remote.lastActionSummary}!",
+                                        animAction = "celebrate",
+                                    )
+                                    notifications.notifyPartnerActivity(
+                                        title = "${mergedSnapshot.name} is wagging!",
+                                        body = remote.lastActionSummary.ifBlank { "$partnerNameSnap played with ${mergedSnapshot.name}" },
+                                        route = "home",
+                                        discreet = discreetSnap,
+                                        customSoundUri = notifUriSnap,
+                                    )
+                                }
+                            }
+                    }
+                }
             }
         }
     }
@@ -1442,6 +1615,8 @@ class LoveRepository @Inject constructor(
         syncEngine.pushLivePoke(pattern, whisper.trim())
         relayPushBestEffort(RelayEventType.POKE, pattern.id)
         growBloom(1)
+        syncScope.launch { awardPetPassiveXp(3) }
+        emitPetPulse(trigger = "poke_sent", animAction = "hop")
         val partner = prefs.profileFlow.first().partnerName
         showTopToast("Sent ${pattern.label.lowercase()} to $partner")
     }
@@ -1500,6 +1675,11 @@ class LoveRepository @Inject constructor(
         )
         haptics.tick()
         sfx.playMessageSent()
+        syncScope.launch {
+            recordChatStreakActivity(myUid, now)
+            awardPetPassiveXp(2)
+        }
+        emitPetPulse(trigger = "message_sent", animAction = "hop")
         syncEngine.pushEncryptedMessage(
             SyncedMessageDto(
                 id = id,
@@ -1842,24 +2022,95 @@ class LoveRepository @Inject constructor(
                 )
             }
             syncEngine.pushGameState("drive_folder", folderId)
+            folderId
+        }
+    }
 
-            // Backfill only THIS user's non-View-Once local vault items to 5 TB Google Drive
-            val myUid = syncEngine.currentUid ?: "me"
-            syncScope.launch {
-                val items = db.vaultDao().observeAll().first()
-                items.filter {
-                    it.ownerUid == myUid &&
-                        it.albumName != VIEW_ONCE_ALBUM_SENTINEL &&
-                        it.driveFileId.isNullOrBlank()
-                }.forEach { localItem ->
-                    val f = File(localItem.localEncryptedPath)
-                    if (f.exists() && f.length() > 0L) {
-                        val freshToken = GoogleDriveAuthHelper.tryGetSilentAccessToken(context) ?: accessToken
-                        runCatching { syncVaultItemToPartnerAndDrive(localItem, f, freshToken, viewOnce = false) }
+    /**
+     * Single-flight (Mutex-guarded) Drive backfill: uploads EVERY non-View-Once vault item missing a
+     * `driveFileId` to the couple's 5 TB Shared Family Drive folder, persists it in Room, and broadcasts
+     * the updated vaultId -> driveFileId map E2EE over RTDB game state so both phones hit 100% backup!
+     * Returns Pair(uploadedNow, remainingUnbacked).
+     */
+    suspend fun syncAllPendingVaultItemsToDrive(
+        explicitDriveToken: String? = null,
+    ): Result<Pair<Int, Int>> = withContext(Dispatchers.IO) {
+        driveBackfillMutex.withLock {
+            runCatching {
+                val profile = prefs.profileFlow.first()
+                val myUid = syncEngine.currentUid ?: "me"
+                val token = explicitDriveToken ?: GoogleDriveAuthHelper.tryGetSilentAccessToken(context)
+                require(!token.isNullOrBlank()) { "Google Drive sign-in needed to back up remaining items." }
+
+                val folderId = profile.driveSharedFolderId.ifBlank {
+                    blobStore.findOrCreateSharedVaultFolder(token).also { fid ->
+                        prefs.updateProfile { it.copy(driveSharedFolderId = fid, driveConnected = true) }
+                        if (profile.partnerGoogleEmail.isNotBlank()) {
+                            runCatching { blobStore.shareFolderWithPartner(fid, profile.partnerGoogleEmail, token) }
+                        }
+                        syncEngine.pushGameState("drive_folder", fid)
                     }
                 }
+
+                val allItemsBefore = db.vaultDao().observeAll().first()
+                val allPending = allItemsBefore.filter {
+                    it.albumName != VIEW_ONCE_ALBUM_SENTINEL && it.driveFileId.isNullOrBlank()
+                }
+                var uploadedCount = 0
+                val syncedDriveIds = allItemsBefore
+                    .filter { it.albumName != VIEW_ONCE_ALBUM_SENTINEL && !it.driveFileId.isNullOrBlank() }
+                    .associate { it.id to it.driveFileId!! }
+                    .toMutableMap()
+
+                allPending.forEach { item ->
+                    runCatching {
+                        val ensured = ensureVaultItemDownloaded(item, explicitDriveToken = token)
+                        val localFile = File(ensured.localEncryptedPath)
+                        if (localFile.exists() && localFile.length() > 0L) {
+                            val scopeEnum = runCatching { VaultScope.valueOf(ensured.scope) }.getOrDefault(VaultScope.SHARED)
+                            val uploadedId = blobStore.uploadEncryptedBlob(
+                                encryptedFile = localFile,
+                                scope = scopeEnum,
+                                oauthAccessToken = token,
+                                sharedFolderId = if (scopeEnum == VaultScope.PRIVATE_MINE) null else folderId,
+                            )
+                            val updated = ensured.copy(driveFileId = uploadedId)
+                            db.vaultDao().upsert(updated)
+                            syncedDriveIds[updated.id] = uploadedId
+                            // Only owner may write directly to Firestore vault doc; partner items sync via E2EE vault_drive_ids map below
+                            if ((scopeEnum == VaultScope.SHARED || scopeEnum == VaultScope.FOR_PARTNER) && updated.ownerUid == myUid) {
+                                syncEngine.pushSharedVaultItem(
+                                    dto = SyncedVaultItemDto(
+                                        id = updated.id,
+                                        ownerUid = updated.ownerUid,
+                                        scope = updated.scope,
+                                        albumName = updated.albumName,
+                                        mimeType = updated.mimeType,
+                                        wrappedFileKeyB64 = updated.wrappedFileKeyB64,
+                                        driveFileId = updated.driveFileId,
+                                        caption = updated.caption,
+                                        sizeBytes = updated.sizeBytes,
+                                        viewOnce = false,
+                                        createdAtEpochMs = updated.createdAtEpochMs,
+                                    ),
+                                    encryptedBlobBytes = null,
+                                )
+                            }
+                            uploadedCount++
+                        }
+                    }
+                }
+                if (uploadedCount > 0 && syncedDriveIds.isNotEmpty()) {
+                    syncEngine.pushGameState(
+                        "vault_drive_ids",
+                        json.encodeToString(vaultDriveIdsMapSerializer, syncedDriveIds),
+                    )
+                }
+                val remaining = db.vaultDao().observeAll().first().count {
+                    it.albumName != VIEW_ONCE_ALBUM_SENTINEL && it.driveFileId.isNullOrBlank()
+                }
+                uploadedCount to remaining
             }
-            folderId
         }
     }
 
@@ -2216,6 +2467,8 @@ class LoveRepository @Inject constructor(
         if (!currentlyTaken) {
             sfx.playCelebration()
             growBloom(2)
+            syncScope.launch { awardPetPassiveXp(5) }
+            emitPetPulse(trigger = "pill_logged", animAction = "celebrate")
             showTopToast("Pill logged for $dateIso")
         }
         pushPillSyncState()
@@ -2885,6 +3138,8 @@ class LoveRepository @Inject constructor(
         notificationSoundUri: String = "",
         showBloomCompanion: Boolean = true,
         use24HourTime: Boolean = false,
+        showPetCompanion: Boolean = true,
+        screenTapEffectsEnabled: Boolean = true,
     ) {
         prefs.updateProfile {
             it.copy(
@@ -2905,8 +3160,182 @@ class LoveRepository @Inject constructor(
                 notificationSoundUri = notificationSoundUri,
                 showBloomCompanion = showBloomCompanion,
                 use24HourTime = use24HourTime,
+                showPetCompanion = showPetCompanion,
+                screenTapEffectsEnabled = screenTapEffectsEnabled,
             )
         }
         LovePictureWidget.refreshAll(context)
+    }
+
+    // --- TikTok-Style Chat Streak & Shared Couple Companion Dog ---
+
+    private suspend fun recordChatStreakActivity(senderUid: String, epochMs: Long) {
+        val today = LocalDate.now()
+        var prevDays = 0
+        var updatedState = ChatStreakState()
+        var encoded = ""
+        prefs.updateProfile { p ->
+            val prev = parseChatStreak(p.chatStreakJson)
+            prevDays = prev.currentDays
+            updatedState = ChatStreakEngine.recordMessage(prev, senderUid, today, epochMs)
+            encoded = json.encodeToString(ChatStreakState.serializer(), updatedState)
+            p.copy(chatStreakJson = encoded)
+        }
+        syncEngine.pushGameState("chat_streak", encoded)
+        if (updatedState.currentDays > prevDays && updatedState.currentDays in setOf(3, 7, 14, 30, 50, 100, 200, 365)) {
+            sfx.playStreakSpark()
+            _celebrationEvents.tryEmit(
+                CelebrationEvent(
+                    title = "${updatedState.currentDays}-day Chat Streak!",
+                    subtitle = ChatStreakEngine.tierForDays(updatedState.currentDays).title,
+                ),
+            )
+        }
+    }
+
+    suspend fun rekindleChatStreak() {
+        val now = System.currentTimeMillis()
+        val today = LocalDate.now()
+        val myUid = syncEngine.currentUid ?: "me"
+        var didRestore = false
+        var restored = ChatStreakState()
+        var encoded = ""
+        prefs.updateProfile { p ->
+            val prev = parseChatStreak(p.chatStreakJson)
+            val next = ChatStreakEngine.requestRekindle(prev, myUid, today, now)
+            if (next.currentDays > prev.currentDays) {
+                didRestore = true
+                restored = next
+                encoded = json.encodeToString(ChatStreakState.serializer(), next)
+                p.copy(chatStreakJson = encoded)
+            } else p
+        }
+        if (didRestore) {
+            syncEngine.pushGameState("chat_streak", encoded)
+            sfx.playStreakSpark()
+            haptics.playPoke(PokePattern.HEARTBEAT)
+            _celebrationEvents.tryEmit(
+                CelebrationEvent(
+                    title = "Flame rekindled! ${restored.currentDays} days",
+                    subtitle = "Your streak is glowing bright again",
+                ),
+            )
+            emitPetPulse(trigger = "streak_rekindle", customLine = "Yay! Our flame is burning bright again!", animAction = "celebrate")
+        }
+    }
+
+    private suspend fun awardPetPassiveXp(xp: Int) {
+        var encoded = ""
+        prefs.updateProfile { p ->
+            val cur = parseCouplePet(p.couplePetJson)
+            val next = CouplePetEngine.awardPassiveCoupleXp(cur, xp)
+            encoded = json.encodeToString(CouplePetState.serializer(), next)
+            p.copy(couplePetJson = encoded)
+        }
+        syncEngine.pushGameState("pet_dog", encoded)
+    }
+
+    suspend fun feedCouplePet(treatName: String = "strawberry biscuit"): CouplePetEngine.CareOutcome {
+        val myUid = syncEngine.currentUid ?: "me"
+        lateinit var outcome: CouplePetEngine.CareOutcome
+        var encoded = ""
+        prefs.updateProfile { p ->
+            val cur = parseCouplePet(p.couplePetJson)
+            outcome = CouplePetEngine.feedTreat(cur, myUid, p.myName, treatName)
+            encoded = json.encodeToString(CouplePetState.serializer(), outcome.state)
+            p.copy(couplePetJson = encoded)
+        }
+        broadcastPetOutcome(outcome, encoded, sfxAction = "treat", customLine = "Nom nom! Best $treatName ever! (+${outcome.xpGained} XP)")
+        return outcome
+    }
+
+    suspend fun petCouplePet(): CouplePetEngine.CareOutcome {
+        val myUid = syncEngine.currentUid ?: "me"
+        lateinit var outcome: CouplePetEngine.CareOutcome
+        var encoded = ""
+        prefs.updateProfile { p ->
+            val cur = parseCouplePet(p.couplePetJson)
+            outcome = CouplePetEngine.petBelly(cur, myUid, p.myName)
+            encoded = json.encodeToString(CouplePetState.serializer(), outcome.state)
+            p.copy(couplePetJson = encoded)
+        }
+        broadcastPetOutcome(outcome, encoded, sfxAction = "happy", customLine = "Hehe belly rubs!! Tail on turbo! (+${outcome.xpGained} XP)")
+        return outcome
+    }
+
+    suspend fun playCouplePetTrick(trick: PetTrick): CouplePetEngine.CareOutcome {
+        val myUid = syncEngine.currentUid ?: "me"
+        lateinit var outcome: CouplePetEngine.CareOutcome
+        var encoded = ""
+        prefs.updateProfile { p ->
+            val cur = parseCouplePet(p.couplePetJson)
+            outcome = CouplePetEngine.playTrick(cur, myUid, p.myName, trick)
+            encoded = json.encodeToString(CouplePetState.serializer(), outcome.state)
+            p.copy(couplePetJson = encoded)
+        }
+        broadcastPetOutcome(outcome, encoded, sfxAction = "bark", customLine = trick.reactionLine)
+        return outcome
+    }
+
+    suspend fun customizeCouplePet(name: String, coatId: String, accessoryId: String) {
+        val now = System.currentTimeMillis()
+        var encoded = ""
+        prefs.updateProfile { p ->
+            val cur = parseCouplePet(p.couplePetJson)
+            val updated = cur.copy(
+                name = name.trim().take(18).ifBlank { cur.name },
+                coatId = coatId,
+                equippedAccessoryId = accessoryId,
+                adoptedAtEpochMs = if (cur.adoptedAtEpochMs > 0L) cur.adoptedAtEpochMs else now,
+                anchorEpochMs = if (cur.anchorEpochMs > 0L) cur.anchorEpochMs else now,
+                updatedAtEpochMs = now,
+            )
+            encoded = json.encodeToString(CouplePetState.serializer(), updated)
+            p.copy(couplePetJson = encoded)
+        }
+        syncEngine.pushGameState("pet_dog", encoded)
+        sfx.playPetBark()
+        haptics.lightTap()
+        emitPetPulse(trigger = "pet_style", customLine = "Woof! Look at my new style!", animAction = "spin")
+    }
+
+    private suspend fun broadcastPetOutcome(
+        outcome: CouplePetEngine.CareOutcome,
+        encodedState: String,
+        sfxAction: String,
+        customLine: String,
+    ) {
+        syncEngine.pushGameState("pet_dog", encodedState)
+        when (sfxAction) {
+            "treat" -> sfx.playPetTreat()
+            "happy" -> sfx.playPetHappy()
+            else -> sfx.playPetBark()
+        }
+        haptics.lightTap()
+        emitPetPulse(
+            trigger = "pet_care",
+            customLine = customLine,
+            animAction = if (sfxAction == "treat") "treat" else if (sfxAction == "bark") "spin" else "rub",
+        )
+        val evolved = outcome.evolvedTo
+        if (evolved != null) {
+            sfx.playCelebration()
+            haptics.playPoke(PokePattern.HEARTBEAT)
+            _celebrationEvents.tryEmit(
+                CelebrationEvent(
+                    title = "${outcome.state.name} grew up!",
+                    subtitle = "Now a ${evolved.title} · ${evolved.perkSummary}",
+                ),
+            )
+        } else if (outcome.triggeredCoopBonus) {
+            sfx.playCelebration()
+            haptics.playPoke(PokePattern.HEARTBEAT)
+            _celebrationEvents.tryEmit(
+                CelebrationEvent(
+                    title = "Co-parent harmony bonus!",
+                    subtitle = "Both of you cared for ${outcome.state.name} today (+25 XP)",
+                ),
+            )
+        }
     }
 }

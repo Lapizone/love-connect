@@ -10,7 +10,9 @@ For the full technical breakdown (crypto keys, database rules, feature specs, an
 
 The main screen (Us) tracks how long you have been together, counts down monthsaries and anniversaries (with a setting for how to handle the 29th, 30th, or 31st on shorter months), shows your partner's current mood and real-time phone battery, and lets you send haptic heartbeats or warm squeezes that trigger a live reaction on the other phone. There is also a Home Screen Picture Widget so either of you can snap a filtered photo straight onto the other person's launcher.
 
-Chat is end-to-end encrypted and sits in a clean rounded layout without a bottom bar crowding the keyboard. You can tap and hold any message for animated emoji reactions, drop photos or videos with an optional view-once mode, shoot pictures through a built-in filtered camera with text and stickers, search real meme and reaction GIFs inside the GIF tray, or insert GIFs straight from Gboard, Samsung Keyboard, or SwiftKey.
+Chat is end-to-end encrypted and sits in a clean rounded layout without a bottom bar crowding the keyboard. Messages split cleanly by calendar day (Today, Yesterday, or the date), tapping any bubble reveals its full date and time, and tapping and holding brings up animated emoji reactions. Scrolling up reveals a quick jump-to-latest arrow button that lights up when a new message arrives, and the Chat icon on the bottom bar shows an unread dot when your partner texts while you are on another tab. The header also tracks your daily chat streak with an animated flame that grows and evolves across milestones (from a kindling spark to a glowing heartflame, hollow violet, celestial blue, and crowned aurora) backed by Flame Shields and a 48-hour rekindle window. You can drop photos or videos with an optional view-once mode, shoot pictures through a built-in filtered camera with text and stickers, search real meme and reaction GIFs inside the GIF tray, or insert GIFs straight from Gboard, Samsung Keyboard, or SwiftKey.
+
+There is also a shared couple puppy companion that floats on top of the app across screens (staying out of the way of your keyboard, camera, calls, and vault, with drag-to-snap and flick-to-tuck). Both of you raise the dog together: it grows every day through 6 visual stages, unlocks accessories and tricks, reacts to whatever screen you are on or actions you take with playful dialogues, and gives you a co-parent bonus when both of you feed or pet it on the same day.
 
 Calls use native WebRTC with DTLS-SRTP encryption, picture-in-picture video, an OLED sleep-call bedside clock, custom ringtones, and Cloudflare Realtime TURN (1 TB/month free) so voice and video calls actually connect over 4G and 5G instead of failing behind mobile NATs.
 
@@ -20,15 +22,15 @@ Private Gallery (Vault) splits media into Shared, My Private, and For Partner sp
 
 The rest of Space covers a Cycle, Pills, and Intimacy suite (on-device period and ovulation ring, live-synced 4x7 pill blister pack with optional priority alarms, daily intimacy counter, and Full / Hints / Private partner sharing), a shared calendar, notes and time-locked "Open When" letters, shared tasks, couple rituals, and 7 playable co-op mini-games.
 
-In Theme Studio and Settings you can pick any accent color and per-surface wallpaper (synced to both phones while an OKLCH compiler keeps text readable), switch between 4 procedural sound packs (`Soft chimes`, `Warm kalimba`, `Music box`, `Playful pop`) or `Silent`, choose your own call ringtone and notification tone, toggle button haptics, and switch between 12-hour AM/PM (default) and 24-hour time.
+In Theme Studio and Settings you can pick any accent color and per-surface wallpaper (synced to both phones while an OKLCH compiler keeps text readable), switch between 4 procedural SoundPool sound packs (`Soft chimes`, `Warm kalimba`, `Music box`, `Playful pop`) or `Silent` with automatic Media/Notification routing, toggle global screen tap sparkles and the floating companion dog, choose your own call ringtone and notification tone, toggle button haptics, and switch between 12-hour AM/PM (default) and 24-hour time.
 
 ## Modules
 
 | Path | Responsibility |
 | :--- | :--- |
 | `:app` | Compose screens, navigation, Hilt DI, Glance home widgets, camera editor, and the in-app updater |
-| `:core:common` | Pure Kotlin logic: monthsary math, cycle prediction, pairing codes, GPS pause policy, time formatting, and vault storage math |
-| `:core:designsystem` | Manrope and Geist Mono typography, spacing/radius tokens, OKLCH WCAG theme compiler, wheel pickers, and 84 bundled Phosphor Regular icons |
+| `:core:common` | Pure Kotlin logic: monthsary math, cycle prediction, pairing codes, GPS pause policy, time formatting, chat streaks, couple pet growth/dialogue, and vault storage math |
+| `:core:designsystem` | Manrope and Geist Mono typography, spacing/radius tokens, OKLCH WCAG theme compiler, rolling odometer counters, wheel pickers, and 85 bundled Phosphor Regular icons |
 | `:core:crypto` | Tink X25519 key agreement, HKDF-SHA256 subkeys, AES-256-GCM envelopes, Safety Seal, and `TinkStreamingAeadDataSource` for ExoPlayer |
 | `:core:database` | Room + SQLCipher encrypted offline database (Android Keystore hardware-wrapped passphrase) and DataStore preferences |
 | `:core:network` | Firebase sync, GitHub Releases update client, Google Drive vault store, WebRTC calls, OSM Photon search, Open-Meteo weather, meme GIF search, procedural SFX, haptics, and location service |
@@ -82,7 +84,7 @@ Whenever a release goes up with `LoveConnect-Phone-arm64.apk` and `update-manife
 To push a new update from your PC after bumping `versionCode` and `versionName` in `app/build.gradle.kts`:
 
 ```powershell
-.\scripts\publish_github_release.ps1 -Notes "Short summary of what changed"
+.\scripts\publish_release.bat -Notes "Short summary of what changed"
 ```
 
 If you prefer cloud builds on git tags (`v*`), `.github/workflows/release-apk.yml` handles tests, APK assembly, `update-manifest.json` generation, and release publishing automatically once you add your base64 signing keystore (`LOVE_CONNECT_DEBUG_KEYSTORE_B64`) and optional `google-services.json` (`LOVE_CONNECT_GOOGLE_SERVICES_B64`) under GitHub Repository Secrets.
