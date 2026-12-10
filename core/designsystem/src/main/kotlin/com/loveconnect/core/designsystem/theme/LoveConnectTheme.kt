@@ -10,6 +10,8 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import com.loveconnect.core.common.model.CustomThemeSpec
 import com.loveconnect.core.designsystem.tokens.LoveTypography
 
@@ -106,7 +108,16 @@ fun LoveConnectTheme(
         )
     }
 
+    val rawDensity = LocalDensity.current
+    val safeDensity = remember(rawDensity.density, rawDensity.fontScale) {
+        Density(
+            density = rawDensity.density,
+            fontScale = rawDensity.fontScale.coerceIn(0.85f, 1.35f),
+        )
+    }
+
     CompositionLocalProvider(
+        LocalDensity provides safeDensity,
         LocalLoveColors provides colors,
         LocalLoveTypography provides typography,
         LocalThemeSpec provides themeSpec,

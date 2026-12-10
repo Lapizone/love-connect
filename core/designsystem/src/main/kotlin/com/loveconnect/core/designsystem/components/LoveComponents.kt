@@ -1,6 +1,11 @@
 package com.loveconnect.core.designsystem.components
 
 import androidx.annotation.DrawableRes
+import android.content.res.Configuration
+import androidx.compose.foundation.layout.displayCutoutPadding
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
@@ -120,6 +125,7 @@ fun LoveBackgroundCanvas(
     val colors = LoveTheme.colors
     val spec = LoveTheme.spec
     val wallpaper = spec.wallpapers[slot] ?: spec.wallpapers[SurfaceSlot.GLOBAL]
+    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
 
     Box(
         modifier = modifier
@@ -143,7 +149,19 @@ fun LoveBackgroundCanvas(
                     .background(colors.scrimBase.copy(alpha = wallpaper.scrimOpacity.coerceIn(0.45f, 0.92f))),
             )
         }
-        content()
+        if (isLandscape) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxHeight()
+                    .widthIn(max = 760.dp)
+                    .fillMaxWidth()
+                    .displayCutoutPadding(),
+                content = content,
+            )
+        } else {
+            content()
+        }
     }
 }
 
@@ -721,22 +739,29 @@ fun LoveFloatingBottomBar(
         ).value
     }
 
+    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+
     Box(
+        contentAlignment = Alignment.Center,
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = LoveSpacing.Space200, vertical = LoveSpacing.Space100),
+            .padding(
+                horizontal = LoveSpacing.Space200,
+                vertical = if (isLandscape) 6.dp else LoveSpacing.Space100,
+            ),
     ) {
         Row(
             horizontalArrangement = Arrangement.spacedBy(LoveSpacing.Space50),
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
+                .widthIn(max = if (isLandscape) 520.dp else 560.dp)
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(outerRadius))
                 .background(colors.surfacePrimary.copy(alpha = 0.96f))
                 .border(1.dp, colors.borderPrimary, RoundedCornerShape(outerRadius))
                 .selectableGroup()
-                .padding(LoveSpacing.Space75),
+                .padding(if (isLandscape) 6.dp else LoveSpacing.Space75),
         ) {
             items.forEach { item ->
                 val isSelected = item.route == selectedRoute

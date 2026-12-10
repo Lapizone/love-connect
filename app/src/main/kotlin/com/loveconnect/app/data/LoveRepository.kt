@@ -13,6 +13,7 @@ import androidx.core.content.ContextCompat
 import com.loveconnect.app.util.GoogleDriveAuthHelper
 import com.loveconnect.app.widget.LovePictureWidget
 import com.loveconnect.app.worker.GpsAutoResumeWorker
+import com.loveconnect.core.common.chat.ChatLinkAndPresenceHelper
 import com.loveconnect.core.common.model.ActiveCallState
 import com.loveconnect.core.common.model.CallStatus
 import com.loveconnect.core.common.model.CallType
@@ -73,6 +74,7 @@ import com.loveconnect.core.network.storage.EncryptedBlobStore
 import com.loveconnect.core.network.storage.GoogleDriveVaultStore
 import com.loveconnect.core.network.sync.FirebaseCoupleSyncEngine
 import com.loveconnect.core.network.sync.PairingHandshakeResult
+import com.loveconnect.core.network.sync.PartnerPresenceState
 import com.loveconnect.core.network.sync.SyncedMessageDto
 import com.loveconnect.core.network.sync.SyncedVaultItemDto
 import com.loveconnect.core.network.weather.OpenMeteoWeatherClient
@@ -213,6 +215,7 @@ class LoveRepository @Inject constructor(
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val syncScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val driveBackfillMutex = Mutex()
+    private val widgetApplyMutex = Mutex()
     private val vaultDriveIdsMapSerializer = MapSerializer(String.serializer(), String.serializer())
     private val syncLock = Any()
     private val inFlightDownloads = ConcurrentHashMap<String, Deferred<VaultItemEntity>>()
@@ -225,6 +228,10 @@ class LoveRepository @Inject constructor(
     private var lastRemoteMoodMap: Map<String, MoodEntryDto> = emptyMap()
     @Volatile
     private var lastRemoteAvatarMap: Map<String, AvatarEntryDto> = emptyMap()
+    @Volatile
+    private var lastRemoteWidgetMap: Map<String, SyncedWidgetPhotoDto> = emptyMap()
+    @Volatile
+    private var lastRemoteBirthdayMap: Map<String, String> = emptyMap()
 
     private fun isSafeBlobId(id: String?): Boolean =
         !id.isNullOrBlank() && FirebaseCoupleSyncEngine.SAFE_BLOB_ID_REGEX.matches(id)
@@ -282,6 +289,8 @@ class LoveRepository @Inject constructor(
     val petPulseEvents: SharedFlow<PetPulseEvent> = _petPulseEvents.asSharedFlow()
     private val _partnerTypingInChat = MutableStateFlow(false)
     val partnerTypingInChat: StateFlow<Boolean> = _partnerTypingInChat.asStateFlow()
+    private val _partnerPresence = MutableStateFlow(PartnerPresenceState())
+    val partnerPresence: StateFlow<PartnerPresenceState> = _partnerPresence.asStateFlow()
     private val _partnerChatReceipt = MutableStateFlow(PartnerChatReceiptState())
     val partnerChatReceipt: StateFlow<PartnerChatReceiptState> = _partnerChatReceipt.asStateFlow()
     @Volatile private var cachedChatReceipts: Map<String, ChatReceiptEntryDto> = emptyMap()
@@ -392,6 +401,12 @@ class LoveRepository @Inject constructor(
         syncScope.launch { syncEngine.pushChatTyping(isTyping) }
     }
 
+    suspend fun setMyOnlinePresence(online: Boolean) {
+        if (!syncEngine.isFirebaseConfigured) return
+        if (keyStore.loadPairedMaterial() == null) return
+        runCatching { syncEngine.setMyOnlinePresence(online) }
+    }
+
     private suspend fun pushMyChatReceipt(deliveredMs: Long = 0L, seenMs: Long = 0L) {
         val myUid = syncEngine.currentUid ?: return
         val cur = cachedChatReceipts[myUid] ?: ChatReceiptEntryDto()
@@ -431,6 +446,25 @@ class LoveRepository @Inject constructor(
                 next = next.copy(couplePetJson = json.encodeToString(CouplePetState.serializer(), initialPet))
             }
             next
+        }
+        cleanupLegacyManualBirthdayEventsIfNeeded(pushTombstones = false)
+    }
+
+    private suspend fun cleanupLegacyManualBirthdayEventsIfNeeded(pushTombstones: Boolean) {
+        val p = prefs.profileFlow.first()
+        if (p.legacyBirthdayEventsCleaned) return
+        val events = db.calendarDao().observeAll().first()
+        // Only remove legacy manual BIRTHDAY-category entries so regular Date Nights / Shared Plans are never touched!
+        val legacyBirthdays = events.filter { evt ->
+            evt.category.equals("BIRTHDAY", ignoreCase = true)
+        }
+        if (legacyBirthdays.isNotEmpty()) {
+            legacyBirthdays.forEach { evt ->
+                deleteCalendarEventInternal(evt.id, pushRemote = pushTombstones, silent = true)
+            }
+        }
+        if (pushTombstones) {
+            prefs.updateProfile { it.copy(legacyBirthdayEventsCleaned = true) }
         }
     }
     val vaultAllFlow: Flow<List<VaultItemEntity>> = db.vaultDao().observeAll()
@@ -707,6 +741,8 @@ class LoveRepository @Inject constructor(
                 val effectivePartnerUid = partnerUid.ifBlank { currentProfile.partnerUid }
 
                 enrollRtdbAndRegisterDevice(material.coupleId)
+                launch { setMyOnlinePresence(true) }
+                launch { cleanupLegacyManualBirthdayEventsIfNeeded(pushTombstones = true) }
 
                 val syncStartedAtMs = System.currentTimeMillis() - 3_000L
 
@@ -717,16 +753,18 @@ class LoveRepository @Inject constructor(
                         incoming.forEach { dto ->
                             val existing = existingById[dto.id]
                             val isNewRemote = existing == null && dto.senderUid != myUid && dto.createdAtEpochMs >= syncStartedAtMs
+                            val resolvedType = if (dto.isBumped && dto.msgType == "text") "bump" else dto.msgType
                             db.messageDao().upsert(
                                 MessageEntity(
                                     id = dto.id,
                                     senderUid = dto.senderUid,
                                     isFromMe = dto.senderUid == myUid,
-                                    msgType = dto.msgType,
+                                    msgType = resolvedType,
                                     bodyText = dto.bodyText,
                                     vaultItemId = dto.vaultItemId,
                                     viewOnce = dto.viewOnce,
                                     viewedAtEpochMs = existing?.viewedAtEpochMs,
+                                    replyToId = dto.replyToId ?: existing?.replyToId,
                                     reaction = if (cachedChatReactions.containsKey(dto.id)) {
                                         cachedChatReactions[dto.id]?.takeIf { it.isNotBlank() }
                                     } else {
@@ -913,6 +951,11 @@ class LoveRepository @Inject constructor(
                             runCatching { json.decodeFromString(SyncedCalendarEventDto.serializer(), blob.plaintextJson) }
                                 .onSuccess { dto ->
                                     if (dto.deleted) {
+                                        db.calendarDao().deleteById(dto.id)
+                                        return@onSuccess
+                                    }
+                                    // Legacy manual BIRTHDAY-category items are superseded by Settings birthdays
+                                    if (dto.category.equals("BIRTHDAY", ignoreCase = true)) {
                                         db.calendarDao().deleteById(dto.id)
                                         return@onSuccess
                                     }
@@ -1228,81 +1271,99 @@ class LoveRepository @Inject constructor(
                     }
                 }
 
-                // Live Synced Home Screen Picture Widget Photo
+                // Live Directional Picture Widgets (Mutex-deduplicated so v2 + legacy collectors never double-download or double-notify!)
+                suspend fun applyIncomingPartnerWidget(dto: SyncedWidgetPhotoDto) {
+                    if (dto.senderUid.isNotBlank() && dto.senderUid == myUid) return
+                    if (!isSafeBlobId(dto.blobId)) return
+                    widgetApplyMutex.withLock {
+                        val p = prefs.profileFlow.first()
+                        if (dto.blobId == p.widgetPhotoBlobId) return@withLock
+                        val bytes = syncEngine.downloadDecryptedBinaryBlob(dto.blobId, CryptoDomain.VAULT_SHARED)
+                        if (bytes != null && bytes.isNotEmpty()) {
+                            val dir = File(context.filesDir, "widget_cache").apply {
+                                mkdirs()
+                                File(this, ".nomedia").apply { if (!exists()) createNewFile() }
+                            }
+                            val outFile = File(dir, "wg_${dto.blobId}.jpg")
+                            writeBytesAtomically(outFile, bytes)
+                            val prevPath = p.widgetPhotoPath
+                            prefs.updateProfile {
+                                it.copy(
+                                    widgetPhotoPath = outFile.absolutePath,
+                                    widgetPhotoCaption = dto.caption.ifBlank { dto.overlayText },
+                                    widgetPhotoSender = dto.senderName.ifBlank { p.partnerName },
+                                    widgetPhotoUpdatedAtMs = dto.createdAtEpochMs,
+                                    widgetPhotoBlobId = dto.blobId,
+                                )
+                            }
+                            if (prevPath.isNotBlank() && prevPath != outFile.absolutePath) {
+                                runCatching { File(prevPath).delete() }
+                            }
+                            LovePictureWidget.refreshAll(context)
+                            if (dto.vaultItemId.isBlank()) {
+                                runCatching {
+                                    val archiveId = "wg_${dto.blobId.takeLast(14)}"
+                                    if (db.vaultDao().getById(archiveId) == null) {
+                                        val fileKey = CoupleCryptoEngine.generateRandomKeyBytes(32)
+                                        val aad = "vault|${VaultScope.SHARED}|$archiveId".toByteArray(Charsets.UTF_8)
+                                        val encFile = bytes.inputStream().use { input ->
+                                            vaultStorage.encryptStreamToVault(
+                                                source = input,
+                                                scope = VaultScope.SHARED,
+                                                itemId = archiveId,
+                                                fileKey = fileKey,
+                                                aad = aad,
+                                            )
+                                        }
+                                        db.vaultDao().upsert(
+                                            VaultItemEntity(
+                                                id = archiveId,
+                                                ownerUid = dto.senderUid.ifBlank { "partner" },
+                                                scope = VaultScope.SHARED.name,
+                                                albumName = "Widget Snaps",
+                                                mimeType = "image/jpeg",
+                                                localEncryptedPath = encFile.absolutePath,
+                                                wrappedFileKeyB64 = Base64.encodeToString(fileKey, Base64.NO_WRAP),
+                                                caption = dto.caption.ifBlank { dto.overlayText }.ifBlank { "Widget snap from ${dto.senderName.ifBlank { p.partnerName }}" },
+                                                sizeBytes = encFile.length(),
+                                                createdAtEpochMs = dto.createdAtEpochMs.takeIf { it > 0L } ?: System.currentTimeMillis(),
+                                            ),
+                                        )
+                                    }
+                                }
+                            }
+                            if (dto.createdAtEpochMs >= syncStartedAtMs) {
+                                sfx.playMessageReceived()
+                                haptics.tick()
+                                notifications.notifyPartnerActivity(
+                                    title = "${dto.senderName.ifBlank { p.partnerName }} updated your Picture Widget",
+                                    body = dto.caption.ifBlank { "New photo on your home screen!" },
+                                    route = "home",
+                                    discreet = p.discreetLockscreenNotifs,
+                                    customSoundUri = p.notificationSoundUri,
+                                )
+                            }
+                        }
+                    }
+                }
+                launch {
+                    syncEngine.observeGameState("widget_photo_v2").collect { raw ->
+                        runCatching { json.decodeFromString(SyncedDirectionalWidgetsDto.serializer(), raw) }
+                            .onSuccess { mapDto ->
+                                lastRemoteWidgetMap = mapDto.bySenderUid
+                                val partnerSnap = mapDto.bySenderUid.entries
+                                    .firstOrNull { it.key != myUid }?.value
+                                    ?: return@onSuccess
+                                applyIncomingPartnerWidget(partnerSnap)
+                            }
+                    }
+                }
                 launch {
                     syncEngine.observeGameState("widget_photo").collect { raw ->
                         runCatching { json.decodeFromString(SyncedWidgetPhotoDto.serializer(), raw) }
                             .onSuccess { dto ->
-                                val p = prefs.profileFlow.first()
-                                if (!isSafeBlobId(dto.blobId) || dto.blobId == p.widgetPhotoBlobId) return@onSuccess
-                                val bytes = syncEngine.downloadDecryptedBinaryBlob(dto.blobId, CryptoDomain.VAULT_SHARED)
-                                if (bytes != null && bytes.isNotEmpty()) {
-                                    val dir = File(context.filesDir, "widget_cache").apply {
-                                        mkdirs()
-                                        File(this, ".nomedia").apply { if (!exists()) createNewFile() }
-                                    }
-                                    val outFile = File(dir, "wg_${dto.blobId}.jpg")
-                                    writeBytesAtomically(outFile, bytes)
-                                    val prevPath = p.widgetPhotoPath
-                                    prefs.updateProfile {
-                                        it.copy(
-                                            widgetPhotoPath = outFile.absolutePath,
-                                            widgetPhotoCaption = dto.caption.ifBlank { dto.overlayText },
-                                            widgetPhotoSender = dto.senderName.ifBlank { p.partnerName },
-                                            widgetPhotoUpdatedAtMs = dto.createdAtEpochMs,
-                                            widgetPhotoBlobId = dto.blobId,
-                                        )
-                                    }
-                                    if (prevPath.isNotBlank() && prevPath != outFile.absolutePath) {
-                                        runCatching { File(prevPath).delete() }
-                                    }
-                                    LovePictureWidget.refreshAll(context)
-                                    // Legacy pre-v1.0.4 widget snaps lacked a canonical vaultItemId: archive them locally
-                                    // with a fresh key so they never disappear. For v1.0.4+ snaps carrying vaultItemId,
-                                    // observeSharedVaultItems syncs the canonical sender-keyed encrypted blob without AEAD mismatch!
-                                    if (dto.vaultItemId.isBlank()) {
-                                        runCatching {
-                                            val archiveId = "wg_${dto.blobId.takeLast(14)}"
-                                            if (db.vaultDao().getById(archiveId) == null) {
-                                                val fileKey = CoupleCryptoEngine.generateRandomKeyBytes(32)
-                                                val aad = "vault|${VaultScope.SHARED}|$archiveId".toByteArray(Charsets.UTF_8)
-                                                val encFile = bytes.inputStream().use { input ->
-                                                    vaultStorage.encryptStreamToVault(
-                                                        source = input,
-                                                        scope = VaultScope.SHARED,
-                                                        itemId = archiveId,
-                                                        fileKey = fileKey,
-                                                        aad = aad,
-                                                    )
-                                                }
-                                                db.vaultDao().upsert(
-                                                    VaultItemEntity(
-                                                        id = archiveId,
-                                                        ownerUid = dto.senderUid.ifBlank { "partner" },
-                                                        scope = VaultScope.SHARED.name,
-                                                        albumName = "Widget Snaps",
-                                                        mimeType = "image/jpeg",
-                                                        localEncryptedPath = encFile.absolutePath,
-                                                        wrappedFileKeyB64 = Base64.encodeToString(fileKey, Base64.NO_WRAP),
-                                                        caption = dto.caption.ifBlank { dto.overlayText }.ifBlank { "Widget snap from ${dto.senderName.ifBlank { p.partnerName }}" },
-                                                        sizeBytes = encFile.length(),
-                                                        createdAtEpochMs = dto.createdAtEpochMs.takeIf { it > 0L } ?: System.currentTimeMillis(),
-                                                    ),
-                                                )
-                                            }
-                                        }
-                                    }
-                                    if (dto.senderUid != myUid && dto.createdAtEpochMs >= syncStartedAtMs) {
-                                        sfx.playMessageReceived()
-                                        haptics.tick()
-                                        notifications.notifyPartnerActivity(
-                                            title = "${dto.senderName.ifBlank { p.partnerName }} updated your Picture Widget",
-                                            body = dto.caption.ifBlank { "New photo on your home screen!" },
-                                            route = "home",
-                                            discreet = p.discreetLockscreenNotifs,
-                                            customSoundUri = p.notificationSoundUri,
-                                        )
-                                    }
+                                if (dto.senderUid != myUid) {
+                                    applyIncomingPartnerWidget(dto)
                                 }
                             }
                     }
@@ -1481,19 +1542,53 @@ class LoveRepository @Inject constructor(
                     }
                 }
 
-                // Live Chat Typing Indicator & E2EE Delivered/Seen Receipts
+                // Live Partner Online/Offline Presence, Typing Indicator & E2EE Delivered/Seen Receipts
                 if (effectivePartnerUid.isNotBlank()) {
                     launch {
-                        syncEngine.observePartnerTyping(effectivePartnerUid).collect { typing ->
-                            _partnerTypingInChat.value = typing
+                        syncEngine.observePartnerPresence(effectivePartnerUid).collect { pState ->
+                            _partnerPresence.value = pState
+                            _partnerTypingInChat.value = pState.typingInChat
                             partnerTypingTimeoutJob?.cancel()
-                            if (typing) {
+                            if (pState.typingInChat) {
                                 partnerTypingTimeoutJob = launch {
                                     delay(6_500L)
                                     _partnerTypingInChat.value = false
                                 }
                             }
                         }
+                    }
+                }
+                // Live E2EE Synced Pinned Chat Messages
+                launch {
+                    syncEngine.observeGameState("chat_pins").collect { raw ->
+                        runCatching { json.decodeFromString(SyncedPinnedMessagesDto.serializer(), raw) }
+                            .onSuccess { dto ->
+                                val cleanCsv = dto.pinnedIds.filter { it.isNotBlank() }.distinct().take(25).joinToString(",")
+                                prefs.updateProfile { p ->
+                                    if (p.pinnedMessageIdsCsv != cleanCsv) p.copy(pinnedMessageIdsCsv = cleanCsv) else p
+                                }
+                            }
+                    }
+                }
+                // Live E2EE Synced Settings Birthdays across both phones
+                launch {
+                    syncEngine.observeGameState("birthdays_sync").collect { raw ->
+                        runCatching { json.decodeFromString(SyncedBirthdaysDto.serializer(), raw) }
+                            .onSuccess { dto ->
+                                lastRemoteBirthdayMap = dto.byUid
+                                val myEntry = dto.byUid[myUid]
+                                val partnerEntry = dto.byUid.entries.firstOrNull { it.key != myUid }
+                                prefs.updateProfile { p ->
+                                    var next = p
+                                    if (partnerEntry != null && next.partnerBirthdayIso != partnerEntry.value.trim()) {
+                                        next = next.copy(partnerBirthdayIso = partnerEntry.value.trim())
+                                    }
+                                    if (myEntry != null && next.myBirthdayIso.isBlank() && myEntry.isNotBlank()) {
+                                        next = next.copy(myBirthdayIso = myEntry.trim())
+                                    }
+                                    next
+                                }
+                            }
                     }
                 }
                 launch {
@@ -1748,8 +1843,11 @@ class LoveRepository @Inject constructor(
 
     suspend fun growBloom(delta: Int = 2) {
         val uid = syncEngine.currentUid ?: "me"
-        val nextPts = (prefs.profileFlow.first().bloomPoints + delta).coerceAtMost(9999)
-        prefs.updateProfile { it.copy(bloomPoints = nextPts) }
+        var nextPts = 0
+        prefs.updateProfile { p ->
+            nextPts = (p.bloomPoints + delta).coerceAtMost(9999)
+            p.copy(bloomPoints = nextPts)
+        }
         syncScope.launch {
             syncEngine.pushGameState(
                 "bloom_state",
@@ -1832,7 +1930,7 @@ class LoveRepository @Inject constructor(
         )
         syncEngine.pushLivePoke(pattern, whisper.trim())
         relayPushBestEffort(RelayEventType.POKE, pattern.id)
-        growBloom(1)
+        growBloom(2)
         syncScope.launch { awardPetPassiveXp(3) }
         emitPetPulse(trigger = "poke_sent", animAction = "hop")
         val partner = prefs.profileFlow.first().partnerName
@@ -1873,7 +1971,16 @@ class LoveRepository @Inject constructor(
 
     // --- E2EE Messaging ---
 
-    suspend fun sendTextMessage(text: String, msgType: String = "text", vaultItemId: String? = null, viewOnce: Boolean = false) {
+    suspend fun sendTextMessage(
+        text: String,
+        msgType: String = "text",
+        vaultItemId: String? = null,
+        viewOnce: Boolean = false,
+        replyToId: String? = null,
+        replyToSender: String? = null,
+        replyToSnippet: String? = null,
+        isBumped: Boolean = false,
+    ) {
         if (text.isBlank() && vaultItemId == null) return
         val id = UUID.randomUUID().toString()
         val now = System.currentTimeMillis()
@@ -1887,6 +1994,7 @@ class LoveRepository @Inject constructor(
                 bodyText = text.trim(),
                 vaultItemId = vaultItemId,
                 viewOnce = viewOnce,
+                replyToId = replyToId,
                 isSynced = !syncEngine.isFirebaseConfigured,
                 createdAtEpochMs = now,
             ),
@@ -1896,6 +2004,7 @@ class LoveRepository @Inject constructor(
         syncScope.launch {
             recordChatStreakActivity(myUid, now)
             awardPetPassiveXp(2)
+            growBloom(1)
         }
         emitPetPulse(trigger = "message_sent", animAction = "hop")
         syncEngine.pushEncryptedMessage(
@@ -1906,10 +2015,82 @@ class LoveRepository @Inject constructor(
                 bodyText = text.trim(),
                 vaultItemId = vaultItemId,
                 viewOnce = viewOnce,
+                replyToId = replyToId,
+                replyToSender = replyToSender,
+                replyToSnippet = replyToSnippet,
+                isBumped = isBumped,
                 createdAtEpochMs = now,
             ),
         )
         relayPushBestEffort(RelayEventType.CHAT_MESSAGE, id)
+    }
+
+    suspend fun bumpMessage(original: MessageEntity) {
+        if (original.viewOnce) {
+            showTopToast("View-once media cannot be bumped")
+            return
+        }
+        val profile = prefs.profileFlow.first()
+        val senderLabel = if (original.isFromMe) profile.myName else profile.partnerName
+        val bumpType = if (original.msgType == "text" || original.msgType == "bump") "bump" else original.msgType
+        val snippet = when (original.msgType) {
+            "gif", "gif_vault" -> "GIF"
+            "photo" -> "Photo"
+            "video" -> "Video"
+            else -> original.bodyText.take(120)
+        }
+        sendTextMessage(
+            text = original.bodyText.ifBlank { snippet },
+            msgType = bumpType,
+            vaultItemId = original.vaultItemId,
+            viewOnce = false,
+            replyToId = original.id,
+            replyToSender = senderLabel,
+            replyToSnippet = snippet,
+            isBumped = true,
+        )
+        showTopToast("Message bumped")
+    }
+
+    suspend fun togglePinMessage(msgId: String) {
+        if (msgId.isBlank()) return
+        val myUid = syncEngine.currentUid ?: "me"
+        var pinnedNow = false
+        var updatedList: List<String> = emptyList()
+        prefs.updateProfile { p ->
+            val current = p.pinnedMessageIdsCsv.split(',').filter { it.isNotBlank() }.toMutableList()
+            if (msgId in current) {
+                current.remove(msgId)
+                pinnedNow = false
+            } else {
+                current.add(0, msgId)
+                pinnedNow = true
+            }
+            updatedList = current.distinct().take(25)
+            p.copy(pinnedMessageIdsCsv = updatedList.joinToString(","))
+        }
+        haptics.lightTap()
+        showTopToast(if (pinnedNow) "Pinned to chat info" else "Message unpinned")
+        syncScope.launch {
+            syncEngine.pushGameState(
+                "chat_pins",
+                json.encodeToString(
+                    SyncedPinnedMessagesDto.serializer(),
+                    SyncedPinnedMessagesDto(
+                        pinnedIds = updatedList,
+                        updatedByUid = myUid,
+                        updatedAtEpochMs = System.currentTimeMillis(),
+                    ),
+                ),
+            )
+        }
+    }
+
+    suspend fun saveCustomReactionEmojis(emojis: List<String>) {
+        val encoded = ChatLinkAndPresenceHelper.encodeCustomReactions(emojis)
+        prefs.updateProfile { it.copy(customReactionEmojisCsv = encoded) }
+        haptics.tick()
+        showTopToast("Quick reactions saved")
     }
 
     suspend fun sendGifMessage(gifUrl: String, label: String) {
@@ -2549,32 +2730,15 @@ class LoveRepository @Inject constructor(
 
         if (sendToWidget) {
             val now = System.currentTimeMillis()
+            val myUid = syncEngine.currentUid ?: "me"
             val blobId = "wg_${now}_${UUID.randomUUID().toString().take(6)}"
-            val dir = File(context.filesDir, "widget_cache").apply {
-                mkdirs()
-                File(this, ".nomedia").apply { if (!exists()) createNewFile() }
-            }
-            val outFile = File(dir, "wg_$blobId.jpg")
-            outFile.writeBytes(renderedJpegBytes)
-            val prevPath = profile.widgetPhotoPath
-            prefs.updateProfile {
-                it.copy(
-                    widgetPhotoPath = outFile.absolutePath,
-                    widgetPhotoCaption = caption.trim().ifBlank { overlayText.trim() },
-                    widgetPhotoSender = profile.myName,
-                    widgetPhotoUpdatedAtMs = now,
-                    widgetPhotoBlobId = blobId,
-                )
-            }
-            if (prevPath.isNotBlank() && prevPath != outFile.absolutePath) {
-                runCatching { File(prevPath).delete() }
-            }
-            LovePictureWidget.refreshAll(context)
+            // Directional widget rule: sending a widget snap updates ONLY partner's widget
+            // (never overwrites sender's own widget!) while still archiving canonically to Shared Vault above.
             if (syncEngine.isFirebaseConfigured) {
                 syncEngine.uploadEncryptedBinaryBlob(blobId, renderedJpegBytes, CryptoDomain.VAULT_SHARED)
                 val dto = SyncedWidgetPhotoDto(
                     blobId = blobId,
-                    senderUid = syncEngine.currentUid ?: "me",
+                    senderUid = myUid,
                     senderName = profile.myName,
                     caption = caption.trim(),
                     overlayText = overlayText.trim(),
@@ -2582,11 +2746,19 @@ class LoveRepository @Inject constructor(
                     createdAtEpochMs = now,
                     vaultItemId = syncedItem.id,
                 )
+                val mergedMap = lastRemoteWidgetMap.toMutableMap().apply {
+                    put(myUid, dto)
+                }
+                lastRemoteWidgetMap = mergedMap
+                syncEngine.pushGameState(
+                    "widget_photo_v2",
+                    json.encodeToString(SyncedDirectionalWidgetsDto.serializer(), SyncedDirectionalWidgetsDto(bySenderUid = mergedMap)),
+                )
+                // Also write legacy key for backward compatibility with partners not yet on v1.0.5
                 syncEngine.pushGameState("widget_photo", json.encodeToString(SyncedWidgetPhotoDto.serializer(), dto))
             }
+            growBloom(3)
         }
-
-        growBloom(3)
         showTopToast(
             when {
                 sendToWidget && sendToChat -> "Sent to ${profile.partnerName}'s Chat, Widget & Vault!"
@@ -2762,7 +2934,6 @@ class LoveRepository @Inject constructor(
         haptics.tick()
         if (!currentlyTaken) {
             sfx.playCelebration()
-            growBloom(2)
             syncScope.launch { awardPetPassiveXp(5) }
             emitPetPulse(trigger = "pill_logged", animAction = "celebrate")
             showTopToast("Pill logged for $dateIso")
@@ -2961,20 +3132,28 @@ class LoveRepository @Inject constructor(
         showTopToast("Note deleted")
     }
 
-    suspend fun deleteCalendarEvent(id: String) = withContext(Dispatchers.IO) {
+    suspend fun deleteCalendarEvent(id: String) = deleteCalendarEventInternal(id, pushRemote = true, silent = false)
+
+    private suspend fun deleteCalendarEventInternal(
+        id: String,
+        pushRemote: Boolean,
+        silent: Boolean,
+    ) = withContext(Dispatchers.IO) {
         db.calendarDao().deleteById(id)
-        val tombstone = json.encodeToString(
-            SyncedCalendarEventDto.serializer(),
-            SyncedCalendarEventDto(
-                id = id,
-                title = "",
-                dateIso = "",
-                deleted = true,
-                createdAtEpochMs = System.currentTimeMillis(),
-            ),
-        )
-        syncEngine.updateEncryptedRecord("calendar_events", id, CryptoDomain.CALENDAR, tombstone)
-        showTopToast("Plan removed")
+        if (pushRemote) {
+            val tombstone = json.encodeToString(
+                SyncedCalendarEventDto.serializer(),
+                SyncedCalendarEventDto(
+                    id = id,
+                    title = "",
+                    dateIso = "",
+                    deleted = true,
+                    createdAtEpochMs = System.currentTimeMillis(),
+                ),
+            )
+            syncEngine.updateEncryptedRecord("calendar_events", id, CryptoDomain.CALENDAR, tombstone)
+        }
+        if (!silent) showTopToast("Plan removed")
     }
 
     suspend fun addTask(title: String, assignedTo: String, dueDateIso: String?, recurrence: String) {
@@ -3419,6 +3598,37 @@ class LoveRepository @Inject constructor(
         }.getOrNull()
     }
 
+    suspend fun saveBirthdays(myBirthdayIso: String, partnerBirthdayIso: String) {
+        val cleanMyBday = myBirthdayIso.trim()
+        val cleanPartnerBday = partnerBirthdayIso.trim()
+        prefs.updateProfile {
+            it.copy(myBirthdayIso = cleanMyBday, partnerBirthdayIso = cleanPartnerBday)
+        }
+        pushBirthdaysToSync(cleanMyBday, cleanPartnerBday)
+    }
+
+    private suspend fun pushBirthdaysToSync(cleanMyBday: String, cleanPartnerBday: String) {
+        if (!syncEngine.isFirebaseConfigured) return
+        val myUid = syncEngine.currentUid ?: "me"
+        val curP = prefs.profileFlow.first()
+        val merged = lastRemoteBirthdayMap.toMutableMap().apply {
+            put(myUid, cleanMyBday)
+            if (curP.partnerUid.isNotBlank()) {
+                put(curP.partnerUid, cleanPartnerBday)
+            }
+        }
+        lastRemoteBirthdayMap = merged
+        syncScope.launch {
+            syncEngine.pushGameState(
+                "birthdays_sync",
+                json.encodeToString(
+                    SyncedBirthdaysDto.serializer(),
+                    SyncedBirthdaysDto(byUid = merged, updatedAtEpochMs = System.currentTimeMillis()),
+                ),
+            )
+        }
+    }
+
     suspend fun updateSettingsProfile(
         myName: String,
         partnerName: String,
@@ -3439,7 +3649,11 @@ class LoveRepository @Inject constructor(
         use24HourTime: Boolean = false,
         showPetCompanion: Boolean = true,
         screenTapEffectsEnabled: Boolean = true,
+        myBirthdayIso: String = "",
+        partnerBirthdayIso: String = "",
     ) {
+        val cleanMyBday = myBirthdayIso.trim()
+        val cleanPartnerBday = partnerBirthdayIso.trim()
         prefs.updateProfile {
             it.copy(
                 myName = myName.ifBlank { "You" },
@@ -3461,8 +3675,11 @@ class LoveRepository @Inject constructor(
                 use24HourTime = use24HourTime,
                 showPetCompanion = showPetCompanion,
                 screenTapEffectsEnabled = screenTapEffectsEnabled,
+                myBirthdayIso = cleanMyBday,
+                partnerBirthdayIso = cleanPartnerBday,
             )
         }
+        pushBirthdaysToSync(cleanMyBday, cleanPartnerBday)
         LovePictureWidget.refreshAll(context)
     }
 
@@ -3698,6 +3915,7 @@ class LoveRepository @Inject constructor(
         customLine: String,
     ) {
         syncEngine.pushGameState("pet_dog", encodedState)
+        growBloom(2)
         when (sfxAction) {
             "treat" -> sfx.playPetTreat()
             "happy" -> sfx.playPetHappy()

@@ -58,13 +58,16 @@ fun LoveDatePickerField(
     dateIso: String,
     onDateSelected: (String) -> Unit,
     modifier: Modifier = Modifier,
+    emptyPlaceholder: String? = null,
+    defaultPickerDate: LocalDate = LocalDate.now(),
 ) {
     val colors = LoveTheme.colors
     val tapFeedback = LocalLoveTapFeedback.current
     var openDialog by remember { mutableStateOf(false) }
-    val parsed = remember(dateIso) {
-        runCatching { LocalDate.parse(dateIso) }.getOrElse { LocalDate.now() }
+    val parsedOrNull = remember(dateIso) {
+        if (dateIso.isBlank()) null else runCatching { LocalDate.parse(dateIso) }.getOrNull()
     }
+    val pickerInitial = parsedOrNull ?: defaultPickerDate
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -86,7 +89,11 @@ fun LoveDatePickerField(
             Spacer(modifier = Modifier.width(LoveSpacing.Space100))
             Column {
                 Text(text = label, style = LoveTheme.type.caption5, color = colors.textSecondary)
-                Text(text = parsed.format(PRETTY_DATE_FMT), style = LoveTheme.type.title4, color = colors.textPrimary)
+                Text(
+                    text = parsedOrNull?.format(PRETTY_DATE_FMT) ?: (emptyPlaceholder ?: pickerInitial.format(PRETTY_DATE_FMT)),
+                    style = LoveTheme.type.title4,
+                    color = if (parsedOrNull == null && emptyPlaceholder != null) colors.textTertiary else colors.textPrimary,
+                )
             }
         }
         LoveIcon(iconRes = LoveIcons.CaretRight, contentDescription = "Pick date", tint = colors.iconSubtle, size = 16.dp)
@@ -95,7 +102,7 @@ fun LoveDatePickerField(
     if (openDialog) {
         LoveWheelDatePickerDialog(
             title = label,
-            initialDate = parsed,
+            initialDate = pickerInitial,
             onDismiss = { openDialog = false },
             onConfirm = { picked ->
                 onDateSelected(picked.toString())
@@ -174,7 +181,7 @@ fun LoveWheelDatePickerDialog(
 ) {
     val colors = LoveTheme.colors
     val currentYear = LocalDate.now().year
-    val years = remember(currentYear) { (1995..(currentYear + 5)).toList() }
+    val years = remember(currentYear) { (1950..(currentYear + 5)).toList() }
     var selectedYear by remember { mutableIntStateOf(initialDate.year.coerceIn(years.first(), years.last())) }
     var selectedMonth by remember { mutableIntStateOf(initialDate.monthValue) } // 1..12
     val maxDay = remember(selectedYear, selectedMonth) { YearMonth.of(selectedYear, selectedMonth).lengthOfMonth() }

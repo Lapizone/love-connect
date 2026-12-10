@@ -41,6 +41,8 @@ import androidx.core.view.WindowCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.delay
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -101,6 +103,7 @@ class MainActivity : FragmentActivity() {
     lateinit var appUpdateManager: AppUpdateManager
 
     private var isInSystemPip by mutableStateOf(false)
+    private var windowSecureRequested = false
     private var pendingRouteFromNotification by mutableStateOf<String?>(null)
     private var canInstallPackagesState by mutableStateOf(false)
 
@@ -162,6 +165,18 @@ class MainActivity : FragmentActivity() {
                             action = LocationTrackingService.ACTION_START_AMBIENT
                         }
                         runCatching { ContextCompat.startForegroundService(this@MainActivity, i) }
+                    }
+                }
+            }
+
+            // Keep live online presence heartbeat fresh while paired and in foreground
+            LaunchedEffect(profileOrNull?.isPaired) {
+                if (profileOrNull?.isPaired == true) {
+                    while (true) {
+                        if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                            repository.setMyOnlinePresence(true)
+                        }
+                        delay(45_000L)
                     }
                 }
             }
@@ -445,7 +460,8 @@ class MainActivity : FragmentActivity() {
                             currentRoute = currentRoute,
                             screenTapCounter = screenTapCounter,
                             hideForImmersiveOverlay = showSplash ||
-                                callState.status != CallStatus.IDLE ||
+                                isInSystemPip ||
+                                (callState.status != CallStatus.IDLE && !callState.isMinimizedPip) ||
                                 activeIncomingPoke != null ||
                                 activeCelebration != null ||
                                 updateModalVisible,
@@ -547,6 +563,16 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        lifecycleScope.launch { repository.setMyOnlinePresence(true) }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        lifecycleScope.launch { repository.setMyOnlinePresence(false) }
+    }
+
     override fun onResume() {
         super.onResume()
         LocationTrackingService.refreshBatteryNow(this)
@@ -567,6 +593,9 @@ class MainActivity : FragmentActivity() {
         isInSystemPip = isInPictureInPictureMode
         if (!isInPictureInPictureMode) {
             repository.callManager.setMinimizedPip(false)
+            if (windowSecureRequested) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            }
         }
     }
 
@@ -581,8 +610,12 @@ class MainActivity : FragmentActivity() {
     private fun enterCallPictureInPicture() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             runCatching {
+                // Ensure FLAG_SECURE is never active when entering System PiP, otherwise Android renders solid black
+                window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                val isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+                val aspect = if (isLandscape) Rational(16, 9) else Rational(2, 3)
                 val params = PictureInPictureParams.Builder()
-                    .setAspectRatio(Rational(9, 16))
+                    .setAspectRatio(aspect)
                     .build()
                 enterPictureInPictureMode(params)
             }
@@ -590,6 +623,7 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun setWindowSecure(enabled: Boolean) {
+        windowSecureRequested = enabled
         if (enabled) {
             window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         } else {

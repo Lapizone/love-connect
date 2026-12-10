@@ -44,8 +44,18 @@ data class SyncedMessageDto(
     val bodyText: String,
     val vaultItemId: String? = null,
     val viewOnce: Boolean = false,
+    val replyToId: String? = null,
+    val replyToSender: String? = null,
+    val replyToSnippet: String? = null,
+    val isBumped: Boolean = false,
     val reaction: String? = null,
     val createdAtEpochMs: Long,
+)
+
+data class PartnerPresenceState(
+    val online: Boolean = false,
+    val lastSeenEpochMs: Long = 0L,
+    val typingInChat: Boolean = false,
 )
 
 @Serializable
@@ -835,7 +845,46 @@ class FirebaseCoupleSyncEngine(
         }
     }
 
-    // --- Live Chat Typing Presence (/live/{coupleId}/presence/{uid}) ---
+    // --- Live Online/Offline & Chat Typing Presence (/live/{coupleId}/presence/{uid}) ---
+
+    @Volatile
+    private var presenceDisconnectArmedKey: String? = null
+
+    suspend fun setMyOnlinePresence(online: Boolean) {
+        if (!isFirebaseConfigured) return
+        val material = keyStore.loadPairedMaterial() ?: return
+        val uid = currentUid ?: return
+        runCatching {
+            val ref = rtdbInstance().getReference("live/${material.coupleId}/presence/$uid")
+            val armKey = "${material.coupleId}|$uid"
+            if (online && presenceDisconnectArmedKey != armKey) {
+                presenceDisconnectArmedKey = armKey
+                ref.onDisconnect().updateChildren(
+                    mapOf(
+                        "online" to false,
+                        "typingInChat" to false,
+                        "lastSeen" to com.google.firebase.database.ServerValue.TIMESTAMP,
+                    ),
+                )
+            } else if (!online) {
+                presenceDisconnectArmedKey = null
+            }
+            val updates = if (online) {
+                // Never clobber active typingInChat during periodic foreground presence heartbeats
+                mapOf(
+                    "online" to true,
+                    "lastSeen" to System.currentTimeMillis(),
+                )
+            } else {
+                mapOf(
+                    "online" to false,
+                    "typingInChat" to false,
+                    "lastSeen" to System.currentTimeMillis(),
+                )
+            }
+            ref.updateChildren(updates).await()
+        }
+    }
 
     suspend fun pushChatTyping(isTyping: Boolean) {
         if (!isFirebaseConfigured) return
@@ -849,6 +898,32 @@ class FirebaseCoupleSyncEngine(
                     "typingInChat" to isTyping,
                 ),
             ).await()
+        }
+    }
+
+    fun observePartnerPresence(partnerUid: String): Flow<PartnerPresenceState> {
+        if (!isFirebaseConfigured || partnerUid.isBlank()) return emptyFlow()
+        val material = keyStore.loadPairedMaterial() ?: return emptyFlow()
+        val ref = rtdbInstance().getReference("live/${material.coupleId}/presence/$partnerUid")
+        return callbackFlow {
+            val listener = object : ValueEventListener {
+                override fun onDataChange(snapshot: DataSnapshot) {
+                    val online = snapshot.child("online").getValue(Boolean::class.java) ?: false
+                    val typing = snapshot.child("typingInChat").getValue(Boolean::class.java) ?: false
+                    val lastSeen = snapshot.child("lastSeen").getValue(Long::class.java) ?: 0L
+                    val freshTyping = (System.currentTimeMillis() - lastSeen) in -30_000L..18_000L
+                    trySend(
+                        PartnerPresenceState(
+                            online = online,
+                            lastSeenEpochMs = lastSeen,
+                            typingInChat = typing && freshTyping,
+                        ),
+                    )
+                }
+                override fun onCancelled(error: DatabaseError) = Unit
+            }
+            ref.addValueEventListener(listener)
+            awaitClose { ref.removeEventListener(listener) }
         }
     }
 

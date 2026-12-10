@@ -79,6 +79,9 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import android.content.res.Configuration
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -1580,6 +1583,9 @@ private fun CouplePetCareSheet(
 
     BackHandler { onDismiss() }
 
+    val config = LocalConfiguration.current
+    val isLandscape = config.orientation == Configuration.ORIENTATION_LANDSCAPE
+
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
@@ -1591,12 +1597,14 @@ private fun CouplePetCareSheet(
                 indication = null,
                 onClick = onDismiss,
             )
-            .padding(LoveSpacing.Space100),
+            .padding(horizontal = 20.dp, vertical = if (isLandscape) 12.dp else 24.dp),
     ) {
         Column(
             verticalArrangement = Arrangement.spacedBy(LoveSpacing.Space100),
             modifier = Modifier
+                .widthIn(max = if (isLandscape) 580.dp else 460.dp)
                 .fillMaxWidth()
+                .fillMaxHeight(if (isLandscape) 0.90f else 0.74f)
                 .clip(RoundedCornerShape(LoveRadius.R24))
                 .background(colors.surfacePrimary)
                 .border(1.5.dp, colors.actionPrimary, RoundedCornerShape(LoveRadius.R24))
@@ -1605,8 +1613,7 @@ private fun CouplePetCareSheet(
                     indication = null,
                     onClick = {},
                 )
-                .verticalScroll(rememberScrollState())
-                .padding(LoveSpacing.Space200),
+                .padding(horizontal = 20.dp, vertical = 18.dp),
         ) {
             // Header
             Row(
@@ -1816,7 +1823,15 @@ private fun CouplePetCareSheet(
                 }
             }
 
-            // Tab Content
+            // Scrollable Tab Content Area (keeps Care, Play, and Style at the exact same consistent window height!)
+            Column(
+                verticalArrangement = Arrangement.spacedBy(LoveSpacing.Space100),
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 2.dp, vertical = 2.dp),
+            ) {
             when (activeTab) {
                 0 -> {
                     // Partner's latest Paw-Mail if any
@@ -1859,7 +1874,7 @@ private fun CouplePetCareSheet(
                             Column(
                                 verticalArrangement = Arrangement.spacedBy(2.dp),
                                 modifier = Modifier
-                                    .width(114.dp)
+                                    .width(134.dp)
                                     .clip(RoundedCornerShape(LoveRadius.R12))
                                     .background(colors.surfaceSecondary)
                                     .border(1.dp, colors.borderSubtle, RoundedCornerShape(LoveRadius.R12))
@@ -1912,22 +1927,24 @@ private fun CouplePetCareSheet(
                             )
                         }
                     }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth(),
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 4.dp),
                     ) {
                         OutlinedTextField(
                             value = deliveryDraft,
                             onValueChange = { if (it.length <= 120) deliveryDraft = it },
-                            placeholder = { Text("Have ${petState.name} deliver a note...") },
+                            placeholder = { Text("Write a paw-mail note...") },
                             singleLine = true,
-                            shape = RoundedCornerShape(LoveRadius.R12),
-                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(LoveRadius.R16),
+                            modifier = Modifier.fillMaxWidth(),
                         )
                         LoveButton(
-                            text = "Send",
+                            text = "Send paw-mail via ${petState.name}",
                             leadingIcon = LoveIcons.Send,
+                            enabled = deliveryDraft.isNotBlank(),
                             onClick = {
                                 val note = deliveryDraft.trim()
                                 if (note.isNotBlank()) {
@@ -1935,6 +1952,7 @@ private fun CouplePetCareSheet(
                                     deliveryDraft = ""
                                 }
                             },
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
                 }
@@ -2190,6 +2208,7 @@ private fun CouplePetCareSheet(
                     )
                 }
             }
+            } // end scrollable tab content
 
             // Bottom Action Bar
             Row(horizontalArrangement = Arrangement.spacedBy(LoveSpacing.Space75), modifier = Modifier.fillMaxWidth()) {

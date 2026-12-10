@@ -80,6 +80,44 @@ object CalendarRecurrenceEngine {
     }
 
     /**
+     * Converts birthdays configured in Settings into recurring yearly [CalendarEventSnapshot]s
+     * so they auto-populate on both Shared Calendar and the Us "Happening & tomorrow" banner!
+     */
+    fun buildSettingsBirthdaySnapshots(
+        myName: String,
+        myBirthdayIso: String,
+        partnerName: String,
+        partnerBirthdayIso: String,
+    ): List<CalendarEventSnapshot> = buildList {
+        if (myBirthdayIso.isNotBlank() && runCatching { LocalDate.parse(myBirthdayIso) }.isSuccess) {
+            val label = myName.trim().split(" ").firstOrNull().orEmpty().ifBlank { "My" }
+            add(
+                CalendarEventSnapshot(
+                    id = "settings_bday_me",
+                    title = "$label's Birthday",
+                    dateIso = myBirthdayIso.trim(),
+                    timeLabel = "",
+                    category = CATEGORY_BIRTHDAY,
+                    notes = "Auto-synced from Settings",
+                ),
+            )
+        }
+        if (partnerBirthdayIso.isNotBlank() && runCatching { LocalDate.parse(partnerBirthdayIso) }.isSuccess) {
+            val label = partnerName.trim().split(" ").firstOrNull().orEmpty().ifBlank { "Partner" }
+            add(
+                CalendarEventSnapshot(
+                    id = "settings_bday_partner",
+                    title = "$label's Birthday",
+                    dateIso = partnerBirthdayIso.trim(),
+                    timeLabel = "",
+                    category = CATEGORY_BIRTHDAY,
+                    notes = "Auto-synced from Settings",
+                ),
+            )
+        }
+    }
+
+    /**
      * Returns all calendar events (including recurring yearly birthdays) occurring TOMORROW or TODAY,
      * sorted with Today's active events first and Tomorrow's upcoming events right after.
      */

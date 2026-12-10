@@ -108,21 +108,28 @@ fun CalendarScreen(
     }
 
     val today = remember { LocalDate.now() }
-    val eventSnapshots = remember(events) {
-        events.map { CalendarEventSnapshot(it.id, it.title, it.dateIso, it.timeLabel, it.category, it.notes) }
+    val settingsBirthdays = remember(profile.myName, profile.myBirthdayIso, profile.partnerName, profile.partnerBirthdayIso) {
+        CalendarRecurrenceEngine.buildSettingsBirthdaySnapshots(
+            myName = profile.myName,
+            myBirthdayIso = profile.myBirthdayIso,
+            partnerName = profile.partnerName,
+            partnerBirthdayIso = profile.partnerBirthdayIso,
+        )
+    }
+    val eventSnapshots = remember(events, settingsBirthdays) {
+        events.map { CalendarEventSnapshot(it.id, it.title, it.dateIso, it.timeLabel, it.category, it.notes) } + settingsBirthdays
     }
     val taskDates = remember(tasks) { tasks.mapNotNull { it.dueDateIso }.toSet() }
-    val selectedDateEvents = remember(events, eventSnapshots, selectedDate) {
-        events.filterIndexed { idx, _ -> CalendarRecurrenceEngine.occursOnDate(eventSnapshots[idx], selectedDate) }
+    val selectedDateSnapshots = remember(eventSnapshots, selectedDate) {
+        eventSnapshots.filter { CalendarRecurrenceEngine.occursOnDate(it, selectedDate) }
     }
-    val recurringBirthdays = remember(events, eventSnapshots, today) {
-        events.mapIndexedNotNull { idx, evt ->
-            val snap = eventSnapshots[idx]
-            if (!CalendarRecurrenceEngine.isRecurringBirthday(evt.category)) return@mapIndexedNotNull null
-            val nextDate = CalendarRecurrenceEngine.nextOccurrence(snap, today) ?: return@mapIndexedNotNull null
-            val days = CalendarRecurrenceEngine.daysUntilNext(snap, today) ?: return@mapIndexedNotNull null
+    val recurringBirthdays = remember(eventSnapshots, today) {
+        eventSnapshots.mapNotNull { snap ->
+            if (!CalendarRecurrenceEngine.isRecurringBirthday(snap.category)) return@mapNotNull null
+            val nextDate = CalendarRecurrenceEngine.nextOccurrence(snap, today) ?: return@mapNotNull null
+            val days = CalendarRecurrenceEngine.daysUntilNext(snap, today) ?: return@mapNotNull null
             val age = CalendarRecurrenceEngine.turningAgeOn(snap, nextDate)
-            Triple(evt, nextDate, days to age)
+            Triple(snap, nextDate, days to age)
         }.sortedBy { it.third.first }
     }
 
@@ -297,7 +304,7 @@ fun CalendarScreen(
                     OutlinedTextField(
                         value = eventTitle,
                         onValueChange = { eventTitle = it },
-                        label = { Text(if (eventCategory == CalendarRecurrenceEngine.CATEGORY_BIRTHDAY) "Whose birthday? (e.g. Partner's Birthday)" else "Event title") },
+                        label = { Text("Event title") },
                         singleLine = true,
                         shape = RoundedCornerShape(LoveRadius.R16),
                         modifier = Modifier.fillMaxWidth(),
@@ -309,7 +316,6 @@ fun CalendarScreen(
                     ) {
                         listOf(
                             Triple(CalendarRecurrenceEngine.CATEGORY_DATE_NIGHT, "Date night", LoveIcons.Heart),
-                            Triple(CalendarRecurrenceEngine.CATEGORY_BIRTHDAY, "Birthday (yearly)", LoveIcons.Gift),
                             Triple(CalendarRecurrenceEngine.CATEGORY_MILESTONE, "Milestone", LoveIcons.Star),
                             Triple(CalendarRecurrenceEngine.CATEGORY_SHARED_EVENT, "Shared plan", LoveIcons.Calendar),
                         ).forEach { (cat, label, icon) ->
@@ -317,14 +323,20 @@ fun CalendarScreen(
                                 label = label,
                                 iconRes = icon,
                                 selected = eventCategory == cat,
-                                tone = if (cat == CalendarRecurrenceEngine.CATEGORY_BIRTHDAY) colors.warning else colors.textAccent,
+                                tone = colors.textAccent,
                                 onClick = { eventCategory = cat },
                             )
                         }
                     }
+                    Spacer(modifier = Modifier.height(LoveSpacing.Space50))
+                    Text(
+                        text = "Birthdays are set in Settings and appear on your calendar automatically.",
+                        style = LoveTheme.type.caption5,
+                        color = colors.textTertiary,
+                    )
                     Spacer(modifier = Modifier.height(LoveSpacing.Space75))
                     LoveDatePickerField(
-                        label = if (eventCategory == CalendarRecurrenceEngine.CATEGORY_BIRTHDAY) "Birthday date (repeats every year)" else "Date",
+                        label = "Date",
                         dateIso = selectedDate.toString(),
                         onDateSelected = { iso ->
                             runCatching { LocalDate.parse(iso) }.onSuccess {
@@ -380,7 +392,7 @@ fun CalendarScreen(
                 }
             }
 
-            if (selectedDateEvents.isEmpty()) {
+            if (selectedDateSnapshots.isEmpty()) {
                 LoveCard(outerRadius = LoveRadius.R24, modifier = Modifier.fillMaxWidth()) {
                     Text(
                         text = "No shared plans pinned on $selectedDate yet.",
@@ -389,7 +401,10 @@ fun CalendarScreen(
                     )
                 }
             } else {
-                selectedDateEvents.forEach { evt ->
+                selectedDateSnapshots.forEach { snap ->
+                    val isSettingsBirthday = snap.id.startsWith("settings_bday_")
+                    val isBday = CalendarRecurrenceEngine.isRecurringBirthday(snap.category)
+                    val turningAge = CalendarRecurrenceEngine.turningAgeOn(snap, selectedDate)
                     LoveCard(outerRadius = LoveRadius.R24, modifier = Modifier.fillMaxWidth()) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -397,11 +412,8 @@ fun CalendarScreen(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                val isBday = CalendarRecurrenceEngine.isRecurringBirthday(evt.category)
-                                val snap = CalendarEventSnapshot(evt.id, evt.title, evt.dateIso, evt.timeLabel, evt.category, evt.notes)
-                                val turningAge = CalendarRecurrenceEngine.turningAgeOn(snap, selectedDate)
-                                Text(text = evt.title, style = LoveTheme.type.title3, color = colors.textPrimary)
-                                val formattedTime = LoveTimeFormatter.formatStoredTimeLabel(evt.timeLabel, use24Hour)
+                                Text(text = snap.title, style = LoveTheme.type.title3, color = colors.textPrimary)
+                                val formattedTime = LoveTimeFormatter.formatStoredTimeLabel(snap.timeLabel, use24Hour)
                                 Text(
                                     text = if (isBday) {
                                         buildString {
@@ -409,36 +421,44 @@ fun CalendarScreen(
                                             if (turningAge != null) append(" · Turns $turningAge")
                                         }
                                     } else {
-                                        "${evt.dateIso}${if (formattedTime.isNotBlank()) " · $formattedTime" else ""}"
+                                        "${snap.dateIso}${if (formattedTime.isNotBlank()) " · $formattedTime" else ""}"
                                     },
                                     style = LoveTheme.type.monoCaption,
                                     color = if (isBday) colors.warning else colors.textAccent,
                                 )
                             }
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .defaultMinSize(minWidth = LoveSpacing.MinTouchTarget, minHeight = LoveSpacing.MinTouchTarget)
-                                    .clip(RoundedCornerShape(LoveRadius.R12))
-                                    .clickable {
-                                        tapFeedback()
-                                        scope.launch { repository.deleteCalendarEvent(evt.id) }
-                                    },
-                            ) {
-                                LoveIcon(iconRes = LoveIcons.Trash, contentDescription = "Delete plan", tint = colors.iconSubtle, size = 18.dp)
+                            if (isSettingsBirthday) {
+                                LoveStatusPill(
+                                    label = "Settings",
+                                    iconRes = LoveIcons.Gift,
+                                    tone = colors.warning,
+                                )
+                            } else {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .defaultMinSize(minWidth = LoveSpacing.MinTouchTarget, minHeight = LoveSpacing.MinTouchTarget)
+                                        .clip(RoundedCornerShape(LoveRadius.R12))
+                                        .clickable {
+                                            tapFeedback()
+                                            scope.launch { repository.deleteCalendarEvent(snap.id) }
+                                        },
+                                ) {
+                                    LoveIcon(iconRes = LoveIcons.Trash, contentDescription = "Delete plan", tint = colors.iconSubtle, size = 18.dp)
+                                }
                             }
                         }
-                        if (evt.notes.isNotBlank()) {
+                        if (snap.notes.isNotBlank()) {
                             Spacer(modifier = Modifier.height(LoveSpacing.Space50))
-                            Text(text = evt.notes, style = LoveTheme.type.body6, color = colors.textSecondary)
+                            Text(text = snap.notes, style = LoveTheme.type.body6, color = colors.textSecondary)
                         }
                     }
                 }
             }
 
             if (recurringBirthdays.isNotEmpty()) {
-                Text(text = "Recurring birthdays", style = LoveTheme.type.title2, color = colors.textPrimary)
-                recurringBirthdays.forEach { (evt, nextDate, meta) ->
+                Text(text = "Birthdays", style = LoveTheme.type.title2, color = colors.textPrimary)
+                recurringBirthdays.forEach { (snap, nextDate, meta) ->
                     val (daysLeft, turningAge) = meta
                     LoveCard(outerRadius = LoveRadius.R24, modifier = Modifier.fillMaxWidth()) {
                         Row(
@@ -447,7 +467,7 @@ fun CalendarScreen(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(text = evt.title, style = LoveTheme.type.title3, color = colors.textPrimary)
+                                Text(text = snap.title, style = LoveTheme.type.title3, color = colors.textPrimary)
                                 Text(
                                     text = "$nextDate · Yearly${if (turningAge != null) " · Turns $turningAge" else ""}",
                                     style = LoveTheme.type.monoCaption,

@@ -132,3 +132,21 @@ internal data class SyncedBloomStateDto(
     val lastUpdatedByUid: String = "",
     val updatedAtEpochMs: Long = 0L,
 )
+
+@Serializable
+internal data class SyncedDirectionalWidgetsDto(
+    val bySenderUid: Map<String, SyncedWidgetPhotoDto> = emptyMap(),
+)
+
+@Serializable
+internal data class SyncedPinnedMessagesDto(
+    val pinnedIds: List<String> = emptyList(),
+    val updatedByUid: String = "",
+    val updatedAtEpochMs: Long = 0L,
+)
+
+@Serializable
+internal data class SyncedBirthdaysDto(
+    val byUid: Map<String, String> = emptyMap(),
+    val updatedAtEpochMs: Long = 0L,
+)

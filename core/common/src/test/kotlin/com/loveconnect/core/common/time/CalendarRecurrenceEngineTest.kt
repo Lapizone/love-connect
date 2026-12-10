@@ -42,7 +42,7 @@ class CalendarRecurrenceEngineTest {
         val events = listOf(
             CalendarEventSnapshot("e_past", "Yesterday dinner", "2026-12-09", "19:00", "DATE_NIGHT"),
             CalendarEventSnapshot("e_today", "Movie night", "2026-12-10", "20:00", "DATE_NIGHT"),
-            CalendarEventSnapshot("e_tom_bday", "Chloe's Birthday", "2002-12-11", "", "BIRTHDAY"),
+            CalendarEventSnapshot("e_tom_bday", "Jordan's Birthday", "2002-12-11", "", "BIRTHDAY"),
             CalendarEventSnapshot("e_later", "Next week trip", "2026-12-15", "09:00", "SHARED_EVENT"),
         )
         val active = CalendarRecurrenceEngine.activeUsBannerEvents(events, today)
@@ -57,5 +57,29 @@ class CalendarRecurrenceEngineTest {
         // On Dec 12 (day after birthday), birthday is no longer active in Us banner
         val after = CalendarRecurrenceEngine.activeUsBannerEvents(events, LocalDate.of(2026, 12, 12))
         assertTrue(after.isEmpty())
+    }
+
+    @Test
+    fun `buildSettingsBirthdaySnapshots generates stable recurring snapshots only for valid dates`() {
+        val snaps = CalendarRecurrenceEngine.buildSettingsBirthdaySnapshots(
+            myName = "Alex",
+            myBirthdayIso = "2001-05-14",
+            partnerName = "Sam",
+            partnerBirthdayIso = "2002-12-11",
+        )
+        assertEquals(2, snaps.size)
+        assertEquals("settings_bday_me", snaps[0].id)
+        assertEquals("Alex's Birthday", snaps[0].title)
+        assertEquals(CalendarRecurrenceEngine.CATEGORY_BIRTHDAY, snaps[0].category)
+        assertEquals("settings_bday_partner", snaps[1].id)
+        assertEquals("Sam's Birthday", snaps[1].title)
+
+        val partial = CalendarRecurrenceEngine.buildSettingsBirthdaySnapshots(
+            myName = "Alex",
+            myBirthdayIso = "",
+            partnerName = "Sam",
+            partnerBirthdayIso = "not-a-date",
+        )
+        assertTrue(partial.isEmpty())
     }
 }

@@ -75,6 +75,11 @@ data class CoupleProfilePrefs(
     val couplePetJson: String = "",
     val showPetCompanion: Boolean = true,
     val screenTapEffectsEnabled: Boolean = true,
+    val myBirthdayIso: String = "",
+    val partnerBirthdayIso: String = "",
+    val customReactionEmojisCsv: String = "",
+    val pinnedMessageIdsCsv: String = "",
+    val legacyBirthdayEventsCleaned: Boolean = false,
 )
 
 class LovePreferencesRepository(
@@ -140,6 +145,11 @@ class LovePreferencesRepository(
         val COUPLE_PET_JSON = stringPreferencesKey("couple_pet_json")
         val SHOW_PET_COMPANION = booleanPreferencesKey("show_pet_companion")
         val SCREEN_TAP_EFFECTS = booleanPreferencesKey("screen_tap_effects_enabled")
+        val MY_BIRTHDAY_ISO = stringPreferencesKey("my_birthday_iso")
+        val PARTNER_BIRTHDAY_ISO = stringPreferencesKey("partner_birthday_iso")
+        val CUSTOM_REACTION_EMOJIS = stringPreferencesKey("custom_reaction_emojis_csv")
+        val PINNED_MESSAGE_IDS = stringPreferencesKey("pinned_message_ids_csv")
+        val LEGACY_BDAYS_CLEANED = booleanPreferencesKey("legacy_birthday_events_cleaned")
     }
 
     val themeSpecFlow: Flow<CustomThemeSpec> = context.lovePrefsDataStore.data.map { prefs ->
@@ -216,6 +226,11 @@ class LovePreferencesRepository(
             couplePetJson = prefs[Keys.COUPLE_PET_JSON] ?: "",
             showPetCompanion = prefs[Keys.SHOW_PET_COMPANION] ?: true,
             screenTapEffectsEnabled = prefs[Keys.SCREEN_TAP_EFFECTS] ?: true,
+            myBirthdayIso = prefs[Keys.MY_BIRTHDAY_ISO] ?: "",
+            partnerBirthdayIso = prefs[Keys.PARTNER_BIRTHDAY_ISO] ?: "",
+            customReactionEmojisCsv = prefs[Keys.CUSTOM_REACTION_EMOJIS] ?: "",
+            pinnedMessageIdsCsv = prefs[Keys.PINNED_MESSAGE_IDS] ?: "",
+            legacyBirthdayEventsCleaned = prefs[Keys.LEGACY_BDAYS_CLEANED] ?: false,
         )
     }
 
@@ -290,6 +305,11 @@ class LovePreferencesRepository(
                 couplePetJson = prefs[Keys.COUPLE_PET_JSON] ?: "",
                 showPetCompanion = prefs[Keys.SHOW_PET_COMPANION] ?: true,
                 screenTapEffectsEnabled = prefs[Keys.SCREEN_TAP_EFFECTS] ?: true,
+                myBirthdayIso = prefs[Keys.MY_BIRTHDAY_ISO] ?: "",
+                partnerBirthdayIso = prefs[Keys.PARTNER_BIRTHDAY_ISO] ?: "",
+                customReactionEmojisCsv = prefs[Keys.CUSTOM_REACTION_EMOJIS] ?: "",
+                pinnedMessageIdsCsv = prefs[Keys.PINNED_MESSAGE_IDS] ?: "",
+                legacyBirthdayEventsCleaned = prefs[Keys.LEGACY_BDAYS_CLEANED] ?: false,
             )
             val updated = transform(current)
             prefs[Keys.MY_NAME] = updated.myName
@@ -346,6 +366,11 @@ class LovePreferencesRepository(
             prefs[Keys.COUPLE_PET_JSON] = updated.couplePetJson
             prefs[Keys.SHOW_PET_COMPANION] = updated.showPetCompanion
             prefs[Keys.SCREEN_TAP_EFFECTS] = updated.screenTapEffectsEnabled
+            prefs[Keys.MY_BIRTHDAY_ISO] = updated.myBirthdayIso
+            prefs[Keys.PARTNER_BIRTHDAY_ISO] = updated.partnerBirthdayIso
+            prefs[Keys.CUSTOM_REACTION_EMOJIS] = updated.customReactionEmojisCsv
+            prefs[Keys.PINNED_MESSAGE_IDS] = updated.pinnedMessageIdsCsv
+            prefs[Keys.LEGACY_BDAYS_CLEANED] = updated.legacyBirthdayEventsCleaned
         }
     }
 }

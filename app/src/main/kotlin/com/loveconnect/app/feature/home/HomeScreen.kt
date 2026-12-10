@@ -67,6 +67,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.loveconnect.app.data.LoveRepository
+import com.loveconnect.core.common.chat.ChatLinkAndPresenceHelper
 import com.loveconnect.core.common.model.CallType
 import com.loveconnect.core.common.model.GeofenceEvaluator
 import com.loveconnect.core.common.model.LocationMode
@@ -124,6 +125,7 @@ fun HomeScreen(
     val profile by repository.profileFlow.collectAsStateWithLifecycle(initialValue = CoupleProfilePrefs())
     val myLoc by LocationTrackingService.myTelemetry.collectAsStateWithLifecycle()
     val partnerLoc by repository.partnerTelemetry.collectAsStateWithLifecycle()
+    val partnerPresence by repository.partnerPresence.collectAsStateWithLifecycle()
     val partnerWeather by repository.partnerWeather.collectAsStateWithLifecycle()
     val partnerCareHint by repository.partnerHealthHint.collectAsStateWithLifecycle()
     val quotes by repository.quotesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
@@ -137,18 +139,32 @@ fun HomeScreen(
     var dayTick by remember { mutableStateOf(0) }
     LaunchedEffect(Unit) {
         while (true) {
-            delay(60_000L)
+            delay(30_000L)
             dayTick++
         }
     }
     val today = remember(dayTick) { LocalDate.now() }
+    val presenceSummary = remember(partnerPresence, dayTick) {
+        ChatLinkAndPresenceHelper.evaluatePresence(
+            online = partnerPresence.online,
+            lastSeenEpochMs = partnerPresence.lastSeenEpochMs,
+            nowMs = System.currentTimeMillis(),
+        )
+    }
     val duration = remember(startDate, today) { MonthsaryCalculator.durationBetween(startDate, today) }
     val nextMilestone = remember(startDate, today, profile.monthEndPolicy) {
         MonthsaryCalculator.nextMonthsary(startDate, today, profile.monthEndPolicy)
     }
-    val activeDayEvents = remember(events, today) {
+    val activeDayEvents = remember(events, profile.myName, profile.myBirthdayIso, profile.partnerName, profile.partnerBirthdayIso, today) {
+        val manualSnapshots = events.map { CalendarEventSnapshot(it.id, it.title, it.dateIso, it.timeLabel, it.category, it.notes) }
+        val birthdaySnapshots = CalendarRecurrenceEngine.buildSettingsBirthdaySnapshots(
+            myName = profile.myName,
+            myBirthdayIso = profile.myBirthdayIso,
+            partnerName = profile.partnerName,
+            partnerBirthdayIso = profile.partnerBirthdayIso,
+        )
         CalendarRecurrenceEngine.activeUsBannerEvents(
-            events = events.map { CalendarEventSnapshot(it.id, it.title, it.dateIso, it.timeLabel, it.category, it.notes) },
+            events = manualSnapshots + birthdaySnapshots,
             today = today,
         )
     }
@@ -164,7 +180,6 @@ fun HomeScreen(
     var selectedVoice by remember { mutableStateOf(QuoteVoice.WARM_GROUNDED) }
     var generatingQuote by remember { mutableStateOf(false) }
     var whisperInput by remember { mutableStateOf("") }
-    var bloomWaterPulse by remember { mutableStateOf(false) }
 
     val pulseProgress = remember { Animatable(0f) }
 
@@ -216,19 +231,26 @@ fun HomeScreen(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Spacer(modifier = Modifier.height(2.dp))
-                        // Partner's LIVE SYNCED Mood Status directly under their name!
+                        // Partner's LIVE Active/Offline Status + Synced Mood directly under couple names!
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Box(
                                 modifier = Modifier
                                     .size(7.dp)
                                     .clip(CircleShape)
-                                    .background(colors.success),
+                                    .background(if (presenceSummary.first) colors.success else colors.textTertiary),
                             )
                             Spacer(modifier = Modifier.width(LoveSpacing.Space50))
+                            val headerStatus = buildString {
+                                append(presenceSummary.second)
+                                if (profile.partnerMood.isNotBlank()) {
+                                    append(" · ")
+                                    append(profile.partnerMood)
+                                }
+                            }
                             Text(
-                                text = profile.partnerMood.ifBlank { "Online with you" },
+                                text = headerStatus,
                                 style = LoveTheme.type.caption4,
-                                color = colors.textAccent,
+                                color = if (presenceSummary.first) colors.success else colors.textSecondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -538,19 +560,9 @@ fun HomeScreen(
                 onSnapToWidget = { onNavigateToRoute("camera_widget") },
             )
 
-            // Optional Cutesy Shared Living Bloom Companion (grows gently with daily moments — toggleable in Settings)
+            // Living Animated Radiant Garden (grows strictly from chats, widgets, Mochi care & heartbeats — not tap-farmable!)
             if (profile.showBloomCompanion) {
-                SharedLivingBloomCard(
-                    points = profile.bloomPoints,
-                    pulsed = bloomWaterPulse,
-                    onNurture = {
-                        bloomWaterPulse = !bloomWaterPulse
-                        scope.launch {
-                            repository.growBloom(2)
-                            repository.showTopToast("You watered your shared bloom!")
-                        }
-                    },
-                )
+                RadiantGardenCard(points = profile.bloomPoints)
             }
 
             if (partnerCareHint != null) {
@@ -981,7 +993,7 @@ private fun LivePictureWidgetCard(
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = if (bmp != null) "Picture widget · $senderName" else "Picture widget",
+                    text = if (bmp != null) "From $senderName" else "Picture widget",
                     style = LoveTheme.type.title3,
                     color = colors.textPrimary,
                     maxLines = 1,
@@ -989,7 +1001,7 @@ private fun LivePictureWidgetCard(
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = if (caption.isNotBlank()) caption else "Snap a filtered photo straight to $partnerName's home screen",
+                    text = if (caption.isNotBlank()) caption else "Tap camera to snap straight to $partnerName's widget",
                     style = LoveTheme.type.body6,
                     color = colors.textSecondary,
                     maxLines = 2,
@@ -1009,99 +1021,6 @@ private fun LivePictureWidgetCard(
             ) {
                 LoveIcon(iconRes = LoveIcons.Camera, contentDescription = "Snap to widget", tint = colors.textOnAction, size = 22.dp)
             }
-        }
-    }
-}
-
-@Composable
-private fun SharedLivingBloomCard(
-    points: Int,
-    pulsed: Boolean,
-    onNurture: () -> Unit,
-) {
-    val colors = LoveTheme.colors
-    val stage = when {
-        points >= 80 -> "Radiant Garden"
-        points >= 45 -> "Full Bloom"
-        points >= 25 -> "Budding Rose"
-        points >= 12 -> "Little Sprout"
-        else -> "Warm Seed"
-    }
-    val petalCount = when {
-        points >= 80 -> 8
-        points >= 45 -> 6
-        points >= 25 -> 5
-        points >= 12 -> 3
-        else -> 2
-    }
-    val sway by animateFloatAsState(
-        targetValue = if (pulsed) 1.12f else 1.0f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
-        label = "bloom_pulse",
-    )
-
-    LoveCard(
-        outerRadius = LoveRadius.R24,
-        modifier = Modifier.fillMaxWidth(),
-        onClick = onNurture,
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(LoveSpacing.Space100),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            // Flat Editorial Botanical Bloom Canvas
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(58.dp)
-                    .clip(RoundedCornerShape(LoveRadius.R16))
-                    .background(colors.surfaceSecondary)
-                    .border(1.dp, colors.borderSubtle, RoundedCornerShape(LoveRadius.R16)),
-            ) {
-                val accent = colors.actionPrimary
-                val leaf = colors.fertileTone
-                Canvas(modifier = Modifier.size(44.dp)) {
-                    val cx = size.width / 2f
-                    val baseY = size.height * 0.85f
-                    val topY = size.height * 0.36f
-                    drawLine(
-                        color = leaf,
-                        start = Offset(cx, baseY),
-                        end = Offset(cx, topY),
-                        strokeWidth = 2.6.dp.toPx(),
-                        cap = StrokeCap.Round,
-                    )
-                    // Pair of leaves
-                    drawCircle(color = leaf.copy(alpha = 0.85f), radius = 4.dp.toPx(), center = Offset(cx - 6.dp.toPx(), size.height * 0.64f))
-                    drawCircle(color = leaf.copy(alpha = 0.85f), radius = 4.dp.toPx(), center = Offset(cx + 6.dp.toPx(), size.height * 0.58f))
-                    // Blooming petals scaled by shared couple moments
-                    val petalR = (5.2f * sway).dp.toPx()
-                    val orbitR = (6.8f * sway).dp.toPx()
-                    for (i in 0 until petalCount) {
-                        val a = (i * (360.0 / petalCount)) * Math.PI / 180.0
-                        drawCircle(
-                            color = accent.copy(alpha = 0.88f),
-                            radius = petalR,
-                            center = Offset(cx + (cos(a) * orbitR).toFloat(), topY + (sin(a) * orbitR).toFloat()),
-                        )
-                    }
-                    drawCircle(color = Color(0xFFF6D6A8), radius = 4.dp.toPx(), center = Offset(cx, topY))
-                }
-            }
-
-            Column(modifier = Modifier.weight(1f)) {
-                Text(text = "Our bloom · $stage", style = LoveTheme.type.title4, color = colors.textPrimary)
-                Text(
-                    text = "Grows with snaps, pokes & notes",
-                    style = LoveTheme.type.caption5,
-                    color = colors.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-
-            LoveStatusPill(label = "$points pts", iconRes = LoveIcons.Sparkle, tone = colors.fertileTone)
         }
     }
 }

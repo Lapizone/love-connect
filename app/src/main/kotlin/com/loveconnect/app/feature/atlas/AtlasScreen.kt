@@ -3,6 +3,7 @@ package com.loveconnect.app.feature.atlas
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -59,6 +60,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -69,6 +71,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.loveconnect.app.data.LoveRepository
+import com.loveconnect.core.common.chat.ChatLinkAndPresenceHelper
 import com.loveconnect.core.common.model.GeofenceEvaluator
 import com.loveconnect.core.common.model.LocationMode
 import com.loveconnect.core.common.model.SurfaceSlot
@@ -166,6 +169,14 @@ fun AtlasScreen(repository: LoveRepository) {
         isSearching = false
     }
 
+    // Continuous 20s clock tick so map freshness labels ("Just now", "5m ago") & GPS pause countdown stay accurate!
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(20_000L)
+            nowMs = System.currentTimeMillis()
+        }
+    }
+
     LaunchedEffect(profile.locationMode, profile.pauseResumeAtEpochMs) {
         while (profile.locationMode == LocationMode.PAUSED_SURPRISE) {
             nowMs = System.currentTimeMillis()
@@ -175,6 +186,13 @@ fun AtlasScreen(repository: LoveRepository) {
             }
             delay(15_000L)
         }
+    }
+
+    val myFreshness = remember(myLoc.updatedAtEpochMs, nowMs) {
+        ChatLinkAndPresenceHelper.formatRelativeTime(myLoc.updatedAtEpochMs, nowMs)
+    }
+    val partnerFreshness = remember(partnerLoc.updatedAtEpochMs, nowMs) {
+        ChatLinkAndPresenceHelper.formatRelativeTime(partnerLoc.updatedAtEpochMs, nowMs)
     }
 
     var hasFineLocation by remember {
@@ -370,10 +388,12 @@ fun AtlasScreen(repository: LoveRepository) {
                 myLng = myLoc.longitude,
                 myName = profile.myName,
                 myAvatarPath = profile.myAvatarPath,
+                myFreshness = myFreshness,
                 partnerLat = partnerLoc.latitude,
                 partnerLng = partnerLoc.longitude,
                 partnerName = profile.partnerName,
                 partnerAvatarPath = profile.partnerAvatarPath,
+                partnerFreshness = partnerFreshness,
                 profileLoaded = profileLoaded,
                 isMapFocused = isMapFocused,
                 onToggleMapFocus = {
@@ -434,7 +454,7 @@ fun AtlasScreen(repository: LoveRepository) {
                                 color = colors.textPrimary,
                             )
                             Text(
-                                text = "${partnerLoc.activityLabel} · ±${partnerLoc.accuracyMeters.toInt()}m GPS · ${partnerLoc.mode.label}",
+                                text = "${partnerLoc.activityLabel} · ±${partnerLoc.accuracyMeters.toInt()}m · Updated $partnerFreshness",
                                 style = LoveTheme.type.caption2,
                                 color = colors.textSecondary,
                             )
@@ -846,10 +866,12 @@ private fun GeoAnchoredAvatarAndPoiMapCard(
     myLng: Double,
     myName: String,
     myAvatarPath: String,
+    myFreshness: String,
     partnerLat: Double,
     partnerLng: Double,
     partnerName: String,
     partnerAvatarPath: String,
+    partnerFreshness: String,
     profileLoaded: Boolean,
     isMapFocused: Boolean,
     onToggleMapFocus: () -> Unit,
@@ -917,10 +939,18 @@ private fun GeoAnchoredAvatarAndPoiMapCard(
             ?.let { runCatching { File(it).lastModified() }.getOrDefault(0L) } ?: 0L
     }
 
-    LaunchedEffect(profileLoaded, myAvatarPath, myFileMod, myName) {
+    LaunchedEffect(profileLoaded, myAvatarPath, myFileMod, myName, myFreshness, isDark) {
         if (!profileLoaded) return@LaunchedEffect
         val (bmp, hasPhoto) = withContext(Dispatchers.IO) {
-            buildAvatarPinBitmap(context, myAvatarPath, myName.take(1).uppercase(), AndroidColor.parseColor("#E6C9A8"))
+            buildAvatarPinBitmap(
+                context = context,
+                avatarPath = myAvatarPath,
+                fallbackInitial = myName.take(1).uppercase(),
+                displayName = myName.split(" ").firstOrNull().orEmpty().ifBlank { "Me" },
+                freshnessLabel = myFreshness,
+                ringColor = AndroidColor.parseColor("#E6C9A8"),
+                isDark = isDark,
+            )
         }
         // Never overwrite an already-loaded real profile photo with a transient letter fallback!
         if (hasPhoto || !myPinHasPhoto) {
@@ -929,10 +959,18 @@ private fun GeoAnchoredAvatarAndPoiMapCard(
             myPinVersion++
         }
     }
-    LaunchedEffect(profileLoaded, partnerAvatarPath, partnerFileMod, partnerName) {
+    LaunchedEffect(profileLoaded, partnerAvatarPath, partnerFileMod, partnerName, partnerFreshness, isDark) {
         if (!profileLoaded) return@LaunchedEffect
         val (bmp, hasPhoto) = withContext(Dispatchers.IO) {
-            buildAvatarPinBitmap(context, partnerAvatarPath, partnerName.take(1).uppercase(), AndroidColor.parseColor("#D98B9A"))
+            buildAvatarPinBitmap(
+                context = context,
+                avatarPath = partnerAvatarPath,
+                fallbackInitial = partnerName.take(1).uppercase(),
+                displayName = partnerName.split(" ").firstOrNull().orEmpty().ifBlank { "Partner" },
+                freshnessLabel = partnerFreshness,
+                ringColor = AndroidColor.parseColor("#D98B9A"),
+                isDark = isDark,
+            )
         }
         if (hasPhoto || !partnerPinHasPhoto) {
             partnerPinBmp = bmp
@@ -949,10 +987,12 @@ private fun GeoAnchoredAvatarAndPoiMapCard(
     fun buildGeoJsonLayers(): Triple<String, String, String> {
         val partnerFeatures = mutableListOf<String>()
         if ((myLat != 0.0 || myLng != 0.0) && myPinBmp != null) {
-            partnerFeatures += """{"type":"Feature","properties":{"icon":"${currentMyIconId()}","title":"${esc(myName)}"},"geometry":{"type":"Point","coordinates":[$myLng,$myLat]}}"""
+            val myLabel = if (myFreshness.isNotBlank()) "${esc(myName)}\\n${esc(myFreshness)}" else esc(myName)
+            partnerFeatures += """{"type":"Feature","properties":{"icon":"${currentMyIconId()}","title":"$myLabel"},"geometry":{"type":"Point","coordinates":[$myLng,$myLat]}}"""
         }
         if ((partnerLat != 0.0 || partnerLng != 0.0) && partnerPinBmp != null) {
-            partnerFeatures += """{"type":"Feature","properties":{"icon":"${currentPartnerIconId()}","title":"${esc(partnerName)}"},"geometry":{"type":"Point","coordinates":[$partnerLng,$partnerLat]}}"""
+            val partnerLabel = if (partnerFreshness.isNotBlank()) "${esc(partnerName)}\\n${esc(partnerFreshness)}" else esc(partnerName)
+            partnerFeatures += """{"type":"Feature","properties":{"icon":"${currentPartnerIconId()}","title":"$partnerLabel"},"geometry":{"type":"Point","coordinates":[$partnerLng,$partnerLat]}}"""
         }
         val peopleJson = """{"type":"FeatureCollection","features":[${partnerFeatures.joinToString(",")}]}"""
 
@@ -1043,16 +1083,9 @@ private fun GeoAnchoredAvatarAndPoiMapCard(
             style.addLayer(
                 SymbolLayer("lc_people_layer", "lc_people_src").withProperties(
                     PropertyFactory.iconImage(Expression.get("icon")),
-                    PropertyFactory.iconAnchor(Property.ICON_ANCHOR_BOTTOM),
+                    PropertyFactory.iconAnchor(Property.ICON_ANCHOR_CENTER),
                     PropertyFactory.iconAllowOverlap(true),
                     PropertyFactory.iconIgnorePlacement(true),
-                    PropertyFactory.textField(Expression.get("title")),
-                    PropertyFactory.textSize(11f),
-                    PropertyFactory.textOffset(arrayOf(0f, 0.55f)),
-                    PropertyFactory.textAnchor(Property.TEXT_ANCHOR_TOP),
-                    PropertyFactory.textColor(if (isDark) "#FAF6F5" else "#1E1A1C"),
-                    PropertyFactory.textHaloColor(if (isDark) "#161416" else "#FFFFFF"),
-                    PropertyFactory.textHaloWidth(1.5f),
                 ),
             )
         }
@@ -1120,7 +1153,7 @@ private fun GeoAnchoredAvatarAndPoiMapCard(
         }
     }
 
-    LaunchedEffect(mapView, styleReadyNonce, myLat, myLng, partnerLat, partnerLng, places, draftPin) {
+    LaunchedEffect(mapView, styleReadyNonce, myLat, myLng, partnerLat, partnerLng, myFreshness, partnerFreshness, places, draftPin) {
         if (styleReadyNonce <= 0) return@LaunchedEffect
         mapView.getMapAsync { map ->
             map.style?.let { style -> runCatching { applyGeoLayers(style) } }
@@ -1135,8 +1168,14 @@ private fun GeoAnchoredAvatarAndPoiMapCard(
         }
     }
 
+    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val mapHeight by animateDpAsState(
-        targetValue = if (isMapFocused) 520.dp else 296.dp,
+        targetValue = when {
+            isLandscape && isMapFocused -> 340.dp
+            isLandscape -> 220.dp
+            isMapFocused -> 520.dp
+            else -> 296.dp
+        },
         animationSpec = spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMediumLow),
         label = "atlas_map_focus_height",
     )
@@ -1206,7 +1245,7 @@ private fun GeoAnchoredAvatarAndPoiMapCard(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier
                     .align(Alignment.BottomStart)
-                    .padding(LoveSpacing.Space75),
+                    .padding(start = LoveSpacing.Space100, bottom = 36.dp),
             ) {
                 if (partnerLat != 0.0 || partnerLng != 0.0) {
                     Box(
@@ -1257,29 +1296,38 @@ private fun GeoAnchoredAvatarAndPoiMapCard(
 }
 
 /**
- * Renders each partner's real in-app profile avatar photo into a crisp circular map pin with pointer tail!
- * Returns Pair(bitmap, loadedRealPhoto) so a transient decode miss never replaces a real profile photo with a letter.
+ * Renders each partner's real in-app profile avatar photo into a crisp circular map pin with pointer tail
+ * AND a high-contrast Name + live freshness pill ("Just now", "5m ago", etc.) directly underneath.
+ * Self-contained bitmap avoids MapLibre remote glyph font mismatches across OpenFreeMap styles.
  */
 private fun buildAvatarPinBitmap(
     context: android.content.Context,
     avatarPath: String,
     fallbackInitial: String,
+    displayName: String,
+    freshnessLabel: String,
     ringColor: Int,
+    isDark: Boolean,
 ): Pair<Bitmap, Boolean> {
-    val sizePx = 116
-    val tailH = 18
-    val out = Bitmap.createBitmap(sizePx, sizePx + tailH, Bitmap.Config.ARGB_8888)
+    val avatarSize = 112
+    val tailH = 16
+    val pillTop = avatarSize + tailH + 4
+    val pillH = 68
+    val totalH = pillTop + pillH + 4
+    val totalW = 248
+
+    val out = Bitmap.createBitmap(totalW, totalH, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(out)
-    val cx = sizePx / 2f
-    val cy = sizePx / 2f
-    val outerR = sizePx / 2f - 4f
+    val cx = totalW / 2f
+    val cy = avatarSize / 2f + 2f
+    val outerR = avatarSize / 2f - 4f
 
     // Bottom pointer triangle
     val tailPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = ringColor }
     val tail = Path().apply {
-        moveTo(cx - 14f, sizePx - 12f)
-        lineTo(cx + 14f, sizePx - 12f)
-        lineTo(cx, (sizePx + tailH - 2).toFloat())
+        moveTo(cx - 14f, avatarSize - 10f)
+        lineTo(cx + 14f, avatarSize - 10f)
+        lineTo(cx, (avatarSize + tailH).toFloat())
         close()
     }
     canvas.drawPath(tail, tailPaint)
@@ -1303,7 +1351,7 @@ private fun buildAvatarPinBitmap(
             }
         }.getOrNull()
     }
-    if (loaded != null) {
+    val hasPhoto = if (loaded != null) {
         val diam = (innerR * 2f).toInt().coerceAtLeast(1)
         val circleBmp = Bitmap.createBitmap(diam, diam, Bitmap.Config.ARGB_8888)
         val cc = Canvas(circleBmp)
@@ -1321,19 +1369,58 @@ private fun buildAvatarPinBitmap(
         loaded.recycle()
         canvas.drawBitmap(circleBmp, cx - innerR, cy - innerR, null)
         circleBmp.recycle()
-        return out to true
+        true
     } else {
         val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = AndroidColor.WHITE
-            textSize = 44f
+            textSize = 42f
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             textAlign = Paint.Align.CENTER
         }
         val fm = textPaint.fontMetrics
         val baseline = cy - (fm.ascent + fm.descent) / 2f
         canvas.drawText(fallbackInitial.ifBlank { "❤" }, cx, baseline, textPaint)
-        return out to false
+        false
     }
+
+    // Crisp Rounded Name + Last-Refreshed Pill directly below avatar pin!
+    val cleanName = displayName.trim().take(14).ifBlank { "Partner" }
+    val cleanFresh = freshnessLabel.trim().take(16).ifBlank { "Offline" }
+    val namePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = if (isDark) AndroidColor.parseColor("#FAF6F5") else AndroidColor.parseColor("#1D191B")
+        textSize = 25f
+        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        textAlign = Paint.Align.CENTER
+    }
+    val isJustNow = cleanFresh.equals("Just now", ignoreCase = true)
+    val freshPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = when {
+            isJustNow -> AndroidColor.parseColor("#4ADE80")
+            isDark -> AndroidColor.parseColor("#E6B8C2")
+            else -> AndroidColor.parseColor("#7A4F5B")
+        }
+        textSize = 21f
+        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+        textAlign = Paint.Align.CENTER
+    }
+    val measuredW = maxOf(namePaint.measureText(cleanName), freshPaint.measureText(cleanFresh))
+    val pillW = (measuredW + 40f).coerceIn(116f, (totalW - 8).toFloat())
+    val pillRect = RectF(cx - pillW / 2f, pillTop.toFloat(), cx + pillW / 2f, (pillTop + pillH).toFloat())
+
+    val pillBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = if (isDark) AndroidColor.parseColor("#EB181517") else AndroidColor.parseColor("#F5FFFFFF")
+    }
+    val pillBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2.5f
+        color = ringColor
+    }
+    canvas.drawRoundRect(pillRect, 20f, 20f, pillBgPaint)
+    canvas.drawRoundRect(pillRect, 20f, 20f, pillBorderPaint)
+    canvas.drawText(cleanName, cx, pillTop + 29f, namePaint)
+    canvas.drawText(cleanFresh, cx, pillTop + 56f, freshPaint)
+
+    return out to hasPhoto
 }
 
 /**

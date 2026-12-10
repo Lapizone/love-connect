@@ -115,6 +115,8 @@ fun SettingsScreen(
     var myName by remember { mutableStateOf(profile.myName) }
     var partnerName by remember { mutableStateOf(profile.partnerName) }
     var startDateIso by remember { mutableStateOf(profile.relationshipStartIso) }
+    var myBirthdayIso by remember { mutableStateOf(profile.myBirthdayIso) }
+    var partnerBirthdayIso by remember { mutableStateOf(profile.partnerBirthdayIso) }
     var monthEndPolicy by remember { mutableStateOf(profile.monthEndPolicy) }
     var defaultPauseMin by remember { mutableIntStateOf(profile.defaultPauseMinutes) }
     var vaultBio by remember { mutableStateOf(profile.vaultBiometricLock) }
@@ -247,6 +249,8 @@ fun SettingsScreen(
         myName = profile.myName
         partnerName = profile.partnerName
         startDateIso = profile.relationshipStartIso
+        myBirthdayIso = profile.myBirthdayIso
+        partnerBirthdayIso = profile.partnerBirthdayIso
         monthEndPolicy = profile.monthEndPolicy
         defaultPauseMin = profile.defaultPauseMinutes
         vaultBio = profile.vaultBiometricLock
@@ -397,6 +401,43 @@ fun SettingsScreen(
                     label = "Anniversary start date",
                     dateIso = startDateIso,
                     onDateSelected = { startDateIso = it },
+                )
+
+                Spacer(modifier = Modifier.height(LoveSpacing.Space100))
+                Text(text = "Birthdays (auto-added to calendar)", style = LoveTheme.type.title4, color = colors.textPrimary)
+                Spacer(modifier = Modifier.height(LoveSpacing.Space50))
+                Text(
+                    text = "Saved here and shown yearly on Shared Calendar & your Us banner automatically.",
+                    style = LoveTheme.type.caption5,
+                    color = colors.textSecondary,
+                )
+                Spacer(modifier = Modifier.height(LoveSpacing.Space75))
+                LoveDatePickerField(
+                    label = "${myName.ifBlank { "Your" }}'s birthday",
+                    dateIso = myBirthdayIso,
+                    emptyPlaceholder = "Tap to set your birthday",
+                    defaultPickerDate = LocalDate.of(2000, 1, 1),
+                    onDateSelected = { picked ->
+                        myBirthdayIso = picked
+                        scope.launch {
+                            repository.saveBirthdays(myBirthdayIso = picked, partnerBirthdayIso = partnerBirthdayIso)
+                            repository.showTopToast("Birthday saved to calendar")
+                        }
+                    },
+                )
+                Spacer(modifier = Modifier.height(LoveSpacing.Space75))
+                LoveDatePickerField(
+                    label = "${partnerName.ifBlank { "Partner" }}'s birthday",
+                    dateIso = partnerBirthdayIso,
+                    emptyPlaceholder = "Tap to set partner's birthday",
+                    defaultPickerDate = LocalDate.of(2000, 1, 1),
+                    onDateSelected = { picked ->
+                        partnerBirthdayIso = picked
+                        scope.launch {
+                            repository.saveBirthdays(myBirthdayIso = myBirthdayIso, partnerBirthdayIso = picked)
+                            repository.showTopToast("Partner's birthday saved to calendar")
+                        }
+                    },
                 )
 
                 Spacer(modifier = Modifier.height(LoveSpacing.Space100))
@@ -931,6 +972,8 @@ fun SettingsScreen(
                             use24HourTime = use24HourTime,
                             showPetCompanion = showPet,
                             screenTapEffectsEnabled = tapEffects,
+                            myBirthdayIso = myBirthdayIso,
+                            partnerBirthdayIso = partnerBirthdayIso,
                         )
                         repository.sfx.playCelebration()
                         repository.showTopToast("Settings saved")

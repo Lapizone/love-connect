@@ -1,5 +1,6 @@
 package com.loveconnect.app.feature.chat
 
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.ParcelFileDescriptor
@@ -36,6 +37,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.content.ReceiveContentListener
 import androidx.compose.foundation.content.contentReceiver
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -91,8 +93,16 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -109,6 +119,7 @@ import coil3.request.crossfade
 import com.loveconnect.app.data.LoveRepository
 import com.loveconnect.app.feature.camera.PhotoEditorSurface
 import com.loveconnect.app.feature.camera.decodeUprightBitmapFromStream
+import com.loveconnect.core.common.chat.ChatLinkAndPresenceHelper
 import com.loveconnect.core.common.model.CallType
 import com.loveconnect.core.common.model.SurfaceSlot
 import com.loveconnect.core.common.model.VaultScope
@@ -140,9 +151,9 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
 import java.time.LocalDate
+import kotlin.math.abs
 import kotlin.math.sin
 
-private val CHAT_REACTIONS = listOf("❤️", "🥰", "😂", "🫂", "🔥", "🥺")
 private const val MAX_KEYBOARD_MEDIA_BYTES = 12 * 1024 * 1024 // 12 MB ceiling for Gboard/IME GIFs
 
 private sealed interface ChatTimelineItem {
@@ -188,19 +199,36 @@ fun ChatScreen(
     val messages by repository.messagesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val streakState by repository.chatStreakFlow.collectAsStateWithLifecycle(initialValue = ChatStreakState())
     val partnerTyping by repository.partnerTypingInChat.collectAsStateWithLifecycle()
+    val partnerPresence by repository.partnerPresence.collectAsStateWithLifecycle()
     val partnerReceipt by repository.partnerChatReceipt.collectAsStateWithLifecycle()
     val vaultItems by repository.vaultAllFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val vaultById = remember(vaultItems) { vaultItems.associateBy { it.id } }
+    val messagesById = remember(messages) { messages.associateBy { it.id } }
+    val pinnedIds = remember(profile.pinnedMessageIdsCsv) {
+        profile.pinnedMessageIdsCsv.split(',').filter { it.isNotBlank() }
+    }
+    val pinnedIdSet = remember(pinnedIds) { pinnedIds.toSet() }
+    val customReactions = remember(profile.customReactionEmojisCsv) {
+        ChatLinkAndPresenceHelper.parseCustomReactions(profile.customReactionEmojisCsv)
+    }
+    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
 
     val lastMyMessageId = remember(messages) { messages.lastOrNull { it.isFromMe }?.id }
 
-    // Build WhatsApp-style calendar day divider list (refreshes automatically past midnight!)
+    // Build WhatsApp-style calendar day divider list (refreshes automatically past midnight & updates presence!)
     var minuteTick by remember { mutableIntStateOf(0) }
     LaunchedEffect(Unit) {
         while (true) {
-            delay(60_000L)
+            delay(30_000L)
             minuteTick++
         }
+    }
+    val presenceSummary = remember(partnerPresence, minuteTick) {
+        ChatLinkAndPresenceHelper.evaluatePresence(
+            online = partnerPresence.online,
+            lastSeenEpochMs = partnerPresence.lastSeenEpochMs,
+            nowMs = System.currentTimeMillis(),
+        )
     }
     val today = remember(messages.size, minuteTick) { LocalDate.now() }
     val timelineItems = remember(messages, today) {
@@ -249,11 +277,22 @@ fun ChatScreen(
 
     var viewingMediaMsg by remember { mutableStateOf<MessageEntity?>(null) }
     var reactingMessageId by remember { mutableStateOf<String?>(null) }
+    var customPickerTargetMsgId by remember { mutableStateOf<String?>(null) }
+    var replyingToMessage by remember { mutableStateOf<MessageEntity?>(null) }
+    var highlightedMessageId by remember { mutableStateOf<String?>(null) }
+    var showPartnerInfoSheet by remember { mutableStateOf(false) }
     var expandedTimestampMessageId by remember { mutableStateOf<String?>(null) }
     var editingGalleryBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var burstEmoji by remember { mutableStateOf<String?>(null) }
     var unreadWhileScrolledUp by remember { mutableIntStateOf(0) }
     var lastObservedMsgId by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(highlightedMessageId) {
+        if (highlightedMessageId != null) {
+            delay(1_800L)
+            highlightedMessageId = null
+        }
+    }
 
     val latestViewOnce by rememberUpdatedState(viewOnceEnabled)
     val latestPartnerName by rememberUpdatedState(profile.partnerName)
@@ -485,17 +524,20 @@ fun ChatScreen(
                     .navigationBarsPadding()
                     .imePadding(),
             ) {
-                // Sleek Rounded Floating Header Card
+                // Sleek Rounded Floating Header Card (Tap partner profile for Vault, Pinned & Shared Links!)
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = LoveSpacing.Space100, vertical = LoveSpacing.Space75)
+                        .padding(
+                            horizontal = LoveSpacing.Space100,
+                            vertical = if (isLandscape) LoveSpacing.Space50 else LoveSpacing.Space75,
+                        )
                         .clip(RoundedCornerShape(LoveRadius.R24))
                         .background(colors.surfacePrimary.copy(alpha = 0.94f))
                         .border(1.dp, colors.borderPrimary, RoundedCornerShape(LoveRadius.R24))
-                        .padding(horizontal = LoveSpacing.Space100, vertical = LoveSpacing.Space75),
+                        .padding(horizontal = LoveSpacing.Space100, vertical = if (isLandscape) LoveSpacing.Space50 else LoveSpacing.Space75),
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                         SpringRoundIconBtn(
@@ -505,37 +547,83 @@ fun ChatScreen(
                             onClick = { tapFeedback(); onBack() },
                         )
                         Spacer(modifier = Modifier.width(LoveSpacing.Space75))
-                        Box(
-                            contentAlignment = Alignment.Center,
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(colors.surfaceSecondary)
-                                .border(1.5.dp, colors.actionPrimary, CircleShape),
+                                .weight(1f)
+                                .clip(RoundedCornerShape(LoveRadius.R16))
+                                .clickable {
+                                    tapFeedback()
+                                    reactingMessageId = null
+                                    showPartnerInfoSheet = true
+                                }
+                                .padding(horizontal = 4.dp, vertical = 2.dp),
                         ) {
-                            val bmp = partnerBmp
-                            if (bmp != null) {
-                                Image(bitmap = bmp, contentDescription = profile.partnerName, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                            } else {
-                                Text(text = profile.partnerName.take(1).uppercase(), style = LoveTheme.type.title4, color = colors.textAccent)
+                            Box(modifier = Modifier.size(38.dp)) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .clip(CircleShape)
+                                        .background(colors.surfaceSecondary)
+                                        .border(
+                                            1.5.dp,
+                                            if (presenceSummary.first) colors.success else colors.actionPrimary,
+                                            CircleShape,
+                                        ),
+                                ) {
+                                    val bmp = partnerBmp
+                                    if (bmp != null) {
+                                        Image(bitmap = bmp, contentDescription = profile.partnerName, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                                    } else {
+                                        Text(text = profile.partnerName.take(1).uppercase(), style = LoveTheme.type.title4, color = colors.textAccent)
+                                    }
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .size(11.dp)
+                                        .clip(CircleShape)
+                                        .background(if (presenceSummary.first) colors.success else colors.textTertiary)
+                                        .border(1.5.dp, colors.surfacePrimary, CircleShape),
+                                )
                             }
-                        }
-                        Spacer(modifier = Modifier.width(LoveSpacing.Space75))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = profile.partnerName,
-                                style = LoveTheme.type.title3,
-                                color = colors.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = profile.partnerMood.ifBlank { "Online with you" },
-                                style = LoveTheme.type.caption5,
-                                color = colors.textAccent,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            Spacer(modifier = Modifier.width(LoveSpacing.Space75))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Text(
+                                        text = profile.partnerName,
+                                        style = LoveTheme.type.title3,
+                                        color = colors.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                    LoveIcon(
+                                        iconRes = LoveIcons.CaretRight,
+                                        contentDescription = "Partner info",
+                                        tint = colors.iconSubtle,
+                                        size = 13.dp,
+                                    )
+                                }
+                                val subtitle = buildString {
+                                    append(presenceSummary.second)
+                                    if (profile.partnerMood.isNotBlank()) {
+                                        append(" · ")
+                                        append(profile.partnerMood)
+                                    }
+                                }
+                                Text(
+                                    text = subtitle,
+                                    style = LoveTheme.type.caption5,
+                                    color = if (presenceSummary.first) colors.success else colors.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
 
@@ -554,12 +642,6 @@ fun ChatScreen(
                             contentDescription = "Video call",
                             tint = colors.textAccent,
                             onClick = { tapFeedback(); repository.startCall(CallType.VIDEO) },
-                        )
-                        SpringRoundIconBtn(
-                            iconRes = LoveIcons.Lock,
-                            contentDescription = "Vault",
-                            tint = colors.textAccent,
-                            onClick = { tapFeedback(); onOpenVault() },
                         )
                     }
                 }
@@ -615,13 +697,18 @@ fun ChatScreen(
                                         }
                                         ChatBubbleItem(
                                             message = msg,
+                                            repliedMessage = msg.replyToId?.let { messagesById[it] },
                                             syncedVaultItem = msg.vaultItemId?.let { vaultById[it] },
                                             repository = repository,
                                             use24Hour = use24Hour,
+                                            myName = profile.myName,
                                             partnerName = profile.partnerName,
                                             partnerAvatarBmp = partnerBmp,
                                             deliveryState = receiptStatus,
                                             isLatestOutgoing = msg.id == lastMyMessageId,
+                                            isPinned = msg.id in pinnedIdSet,
+                                            isHighlighted = highlightedMessageId == msg.id,
+                                            quickReactions = customReactions,
                                             showReactionPicker = reactingMessageId == msg.id,
                                             showFullTimestamp = expandedTimestampMessageId == msg.id,
                                             onTapToggleTimestamp = {
@@ -643,6 +730,31 @@ fun ChatScreen(
                                                 val next = if (msg.reaction == emoji) null else emoji
                                                 if (next != null) burstEmoji = next
                                                 scope.launch { repository.reactToMessage(msg.id, next) }
+                                            },
+                                            onOpenCustomReactionPicker = {
+                                                reactingMessageId = null
+                                                customPickerTargetMsgId = msg.id
+                                            },
+                                            onStartReply = {
+                                                reactingMessageId = null
+                                                replyingToMessage = msg
+                                            },
+                                            onBumpMessage = {
+                                                reactingMessageId = null
+                                                scope.launch { repository.bumpMessage(msg) }
+                                            },
+                                            onTogglePin = {
+                                                reactingMessageId = null
+                                                scope.launch { repository.togglePinMessage(msg.id) }
+                                            },
+                                            onJumpToMessage = { targetId ->
+                                                val targetIdx = timelineItems.indexOfFirst {
+                                                    it is ChatTimelineItem.Bubble && it.message.id == targetId
+                                                }
+                                                if (targetIdx >= 0) {
+                                                    highlightedMessageId = targetId
+                                                    scope.launch { listState.animateScrollToItem(targetIdx) }
+                                                }
                                             },
                                             onOpenMedia = {
                                                 reactingMessageId = null
@@ -939,6 +1051,69 @@ fun ChatScreen(
                     }
                 }
 
+                // Active Swipe-to-Reply Banner right above composer
+                AnimatedVisibility(
+                    visible = replyingToMessage != null,
+                    enter = expandVertically(tween(150)) + fadeIn(tween(140)),
+                    exit = shrinkVertically(tween(120)) + fadeOut(tween(110)),
+                ) {
+                    val replyMsg = replyingToMessage
+                    if (replyMsg != null) {
+                        val replyTargetName = if (replyMsg.isFromMe) "yourself" else profile.partnerName
+                        val replySnippet = when (replyMsg.msgType) {
+                            "gif", "gif_vault" -> "GIF"
+                            "photo" -> replyMsg.bodyText.ifBlank { "Photo" }
+                            "video" -> replyMsg.bodyText.ifBlank { "Video" }
+                            else -> replyMsg.bodyText
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = LoveSpacing.Space100)
+                                .padding(bottom = 4.dp)
+                                .clip(RoundedCornerShape(LoveRadius.R16))
+                                .background(colors.surfacePrimary.copy(alpha = 0.96f))
+                                .border(1.dp, colors.borderAction, RoundedCornerShape(LoveRadius.R16))
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(3.dp)
+                                    .height(30.dp)
+                                    .clip(RoundedCornerShape(LoveRadius.Full))
+                                    .background(colors.actionPrimary),
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Replying to $replyTargetName",
+                                    style = LoveTheme.type.caption4,
+                                    color = colors.textAccent,
+                                    maxLines = 1,
+                                )
+                                Text(
+                                    text = replySnippet,
+                                    style = LoveTheme.type.caption5,
+                                    color = colors.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.surfaceSecondary)
+                                    .clickable { tapFeedback(); replyingToMessage = null },
+                            ) {
+                                LoveIcon(iconRes = LoveIcons.Close, contentDescription = "Cancel reply", tint = colors.textSecondary, size = 14.dp)
+                            }
+                        }
+                    }
+                }
+
                 // Seamless Rounded Floating Pill Composer with full Keyboard GIF ReceiveContent support!
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -1068,9 +1243,26 @@ fun ChatScreen(
                             ) {
                                 if (hasText) {
                                     val textToSend = composerState.text.toString()
+                                    val replyRef = replyingToMessage
                                     composerState.clearText()
+                                    replyingToMessage = null
                                     scope.launch {
-                                        repository.sendTextMessage(text = textToSend, viewOnce = viewOnceEnabled)
+                                        val replySender = replyRef?.let { if (it.isFromMe) profile.myName else profile.partnerName }
+                                        val replyPreview = replyRef?.let {
+                                            when (it.msgType) {
+                                                "gif", "gif_vault" -> "GIF"
+                                                "photo" -> it.bodyText.ifBlank { "Photo" }
+                                                "video" -> it.bodyText.ifBlank { "Video" }
+                                                else -> it.bodyText.take(100)
+                                            }
+                                        }
+                                        repository.sendTextMessage(
+                                            text = textToSend,
+                                            viewOnce = viewOnceEnabled,
+                                            replyToId = replyRef?.id,
+                                            replyToSender = replySender,
+                                            replyToSnippet = replyPreview,
+                                        )
                                         viewOnceEnabled = false
                                     }
                                 } else {
@@ -1113,6 +1305,50 @@ fun ChatScreen(
                     partnerName = profile.partnerName,
                     onRekindle = { scope.launch { repository.rekindleChatStreak() } },
                     onDismiss = { showStreakSheet = false },
+                )
+            }
+
+            // Partner Profile Popup Sheet (Vault, Pinned Messages, Shared Links & Live Active Status)
+            if (showPartnerInfoSheet) {
+                ChatPartnerInfoSheet(
+                    partnerName = profile.partnerName,
+                    myName = profile.myName,
+                    partnerMood = profile.partnerMood,
+                    partnerAvatarBmp = partnerBmp,
+                    presence = presenceSummary,
+                    messages = messages,
+                    pinnedIds = pinnedIds,
+                    onOpenVault = onOpenVault,
+                    onJumpToMessage = { targetId ->
+                        val targetIdx = timelineItems.indexOfFirst {
+                            it is ChatTimelineItem.Bubble && it.message.id == targetId
+                        }
+                        if (targetIdx >= 0) {
+                            highlightedMessageId = targetId
+                            scope.launch { listState.animateScrollToItem(targetIdx) }
+                        }
+                    },
+                    onUnpinMessage = { msgId ->
+                        scope.launch { repository.togglePinMessage(msgId) }
+                    },
+                    onDismiss = { showPartnerInfoSheet = false },
+                )
+            }
+
+            // Extended Emoji Picker + Customizable Main 6 Quick-Reactions Sheet
+            val targetMsgForPicker = customPickerTargetMsgId?.let { messagesById[it] }
+            if (targetMsgForPicker != null) {
+                CustomReactionPickerSheet(
+                    currentQuickBar = customReactions,
+                    onPickReaction = { emoji ->
+                        val next = if (targetMsgForPicker.reaction == emoji) null else emoji
+                        if (next != null) burstEmoji = next
+                        scope.launch { repository.reactToMessage(targetMsgForPicker.id, next) }
+                    },
+                    onSaveQuickBar = { updatedSlots ->
+                        scope.launch { repository.saveCustomReactionEmojis(updatedSlots) }
+                    },
+                    onDismiss = { customPickerTargetMsgId = null },
                 )
             }
 
@@ -1479,21 +1715,34 @@ private fun PartnerTypingHeartsBubble(
 @Composable
 private fun ChatBubbleItem(
     message: MessageEntity,
+    repliedMessage: MessageEntity?,
     syncedVaultItem: VaultItemEntity?,
     repository: LoveRepository,
     use24Hour: Boolean,
+    myName: String,
     partnerName: String,
     partnerAvatarBmp: ImageBitmap?,
     deliveryState: ChatDeliveryState?,
     isLatestOutgoing: Boolean,
+    isPinned: Boolean,
+    isHighlighted: Boolean,
+    quickReactions: List<String>,
     showReactionPicker: Boolean,
     showFullTimestamp: Boolean,
     onTapToggleTimestamp: () -> Unit,
     onLongPressOpenPicker: () -> Unit,
     onSelectReaction: (String) -> Unit,
+    onOpenCustomReactionPicker: () -> Unit,
+    onStartReply: () -> Unit,
+    onBumpMessage: () -> Unit,
+    onTogglePin: () -> Unit,
+    onJumpToMessage: (String) -> Unit,
     onOpenMedia: () -> Unit,
 ) {
     val colors = LoveTheme.colors
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
     val reducedMotion = LoveTheme.reducedMotion
     val timeStr = remember(message.createdAtEpochMs, use24Hour) {
         LoveTimeFormatter.formatEpochTime(message.createdAtEpochMs, use24Hour)
@@ -1505,6 +1754,16 @@ private fun ChatBubbleItem(
     val isMedia = message.msgType == "photo" || message.msgType == "video"
     val isGifUrl = message.msgType == "gif"
     val isEncryptedGif = message.msgType == "gif_vault" && !message.vaultItemId.isNullOrBlank()
+    val isBumped = message.msgType == "bump" ||
+        (repliedMessage != null && !message.vaultItemId.isNullOrBlank() && message.vaultItemId == repliedMessage.vaultItemId) ||
+        (repliedMessage != null && message.msgType == "gif" && message.bodyText == repliedMessage.bodyText)
+
+    // Swipe-to-reply horizontal drag state (supports right swipe on partner messages & left/right swipe on own messages!)
+    val swipeOffsetX = remember(message.id) { Animatable(0f) }
+    val swipeThresholdPx = with(density) { 52.dp.toPx() }
+    val maxSwipePx = with(density) { 74.dp.toPx() }
+    var swipeHapticFired by remember(message.id) { mutableStateOf(false) }
+    val latestOnStartReply by rememberUpdatedState(onStartReply)
 
     // Decrypt encrypted keyboard/gallery GIF reactively as soon as vault_items arrives in Room (no permanent loading race!)
     var decryptedGifBytes by remember(message.id, message.vaultItemId) { mutableStateOf<ByteArray?>(null) }
@@ -1525,7 +1784,7 @@ private fun ChatBubbleItem(
     val bubbleScale by animateFloatAsState(
         targetValue = when {
             reducedMotion -> 1f
-            showReactionPicker -> 1.03f
+            showReactionPicker || isHighlighted -> 1.03f
             isHeld -> 0.955f
             else -> 1f
         },
@@ -1540,7 +1799,7 @@ private fun ChatBubbleItem(
         horizontalAlignment = if (alignEnd) Alignment.End else Alignment.Start,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        // Staggered Spring-Animated Reaction Bar (strictly triggered by tap-and-hold!)
+        // Staggered Spring-Animated Reaction + Action Bar (strictly triggered by tap-and-hold!)
         AnimatedVisibility(
             visible = showReactionPicker,
             enter = if (reducedMotion) fadeIn(tween(0)) else scaleIn(
@@ -1549,22 +1808,70 @@ private fun ChatBubbleItem(
             ) + fadeIn(tween(140)),
             exit = if (reducedMotion) fadeOut(tween(0)) else scaleOut(targetScale = 0.80f, animationSpec = tween(120)) + fadeOut(tween(110)),
         ) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(LoveSpacing.Space50),
-                modifier = Modifier
-                    .padding(bottom = LoveSpacing.Space75)
-                    .clip(RoundedCornerShape(LoveRadius.Full))
-                    .background(colors.surfacePrimary)
-                    .border(1.5.dp, colors.borderAction, RoundedCornerShape(LoveRadius.Full))
-                    .padding(horizontal = LoveSpacing.Space100, vertical = LoveSpacing.Space50),
+            Column(
+                horizontalAlignment = if (alignEnd) Alignment.End else Alignment.Start,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.padding(bottom = LoveSpacing.Space75),
             ) {
-                CHAT_REACTIONS.forEachIndexed { idx, emoji ->
-                    AnimatedReactionEmojiButton(
-                        emoji = emoji,
-                        index = idx,
-                        selected = message.reaction == emoji,
-                        reducedMotion = reducedMotion,
-                        onClick = { onSelectReaction(emoji) },
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(LoveSpacing.Space25),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(LoveRadius.Full))
+                        .background(colors.surfacePrimary)
+                        .border(1.5.dp, colors.borderAction, RoundedCornerShape(LoveRadius.Full))
+                        .padding(horizontal = LoveSpacing.Space75, vertical = LoveSpacing.Space25),
+                ) {
+                    quickReactions.forEachIndexed { idx, emoji ->
+                        AnimatedReactionEmojiButton(
+                            emoji = emoji,
+                            index = idx,
+                            selected = message.reaction == emoji,
+                            reducedMotion = reducedMotion,
+                            onClick = { onSelectReaction(emoji) },
+                        )
+                    }
+                    // "+" button to react with any emoji OR customize the main 6 quick reactions
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(colors.surfaceSecondary)
+                            .border(1.dp, colors.borderSubtle, CircleShape)
+                            .clickable { onOpenCustomReactionPicker() },
+                    ) {
+                        LoveIcon(
+                            iconRes = LoveIcons.Plus,
+                            contentDescription = "More reactions & customize",
+                            tint = colors.textAccent,
+                            size = 18.dp,
+                        )
+                    }
+                }
+
+                // Meta Messenger-style quick actions: Reply | Bump | Pin
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ChatActionMiniPill(
+                        iconRes = LoveIcons.ArrowLeft,
+                        label = "Reply",
+                        onClick = onStartReply,
+                    )
+                    if (!message.viewOnce) {
+                        ChatActionMiniPill(
+                            iconRes = LoveIcons.Sparkle,
+                            label = "Bump",
+                            onClick = onBumpMessage,
+                        )
+                    }
+                    ChatActionMiniPill(
+                        iconRes = LoveIcons.Star,
+                        label = if (isPinned) "Unpin" else "Pin",
+                        active = isPinned,
+                        onClick = onTogglePin,
                     )
                 }
             }
@@ -1572,200 +1879,380 @@ private fun ChatBubbleItem(
 
         val bubbleShape = RoundedCornerShape(LoveRadius.R24)
         val isVisualGif = isGifUrl || (isEncryptedGif && !message.viewOnce)
+        val swipeFraction = (abs(swipeOffsetX.value) / swipeThresholdPx).coerceIn(0f, 1f)
+
         Box(
             modifier = Modifier
-                .fillMaxWidth(if (isVisualGif) 0.72f else 0.82f)
-                .graphicsLayer {
-                    scaleX = bubbleScale
-                    scaleY = bubbleScale
-                }
-                .clip(bubbleShape)
-                .background(if (alignEnd) colors.surfaceAccentSubtle else colors.surfacePrimary)
-                .border(
-                    width = if (showReactionPicker) 2.dp else 1.dp,
-                    color = if (showReactionPicker || alignEnd) colors.borderAction else colors.borderPrimary,
-                    shape = bubbleShape,
-                )
-                .combinedClickable(
-                    interactionSource = bubbleInteraction,
-                    indication = ripple(bounded = true, color = colors.textAccent),
-                    onClick = {
-                        if (isMedia || (isEncryptedGif && message.viewOnce)) {
-                            onOpenMedia()
-                        } else {
-                            onTapToggleTimestamp()
-                        }
-                    },
-                    onLongClick = { onLongPressOpenPicker() },
-                )
-                .padding(LoveSpacing.Space100),
+                .fillMaxWidth()
+                .pointerInput(message.id, alignEnd) {
+                    var dragX = 0f
+                    detectHorizontalDragGestures(
+                        onDragStart = {
+                            dragX = 0f
+                            swipeHapticFired = false
+                        },
+                        onDragEnd = {
+                            val didTrigger = abs(dragX) >= swipeThresholdPx
+                            dragX = 0f
+                            scope.launch {
+                                swipeOffsetX.animateTo(
+                                    0f,
+                                    spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+                                )
+                            }
+                            if (didTrigger) latestOnStartReply()
+                        },
+                        onDragCancel = {
+                            dragX = 0f
+                            scope.launch { swipeOffsetX.animateTo(0f, tween(140)) }
+                        },
+                        onHorizontalDrag = { change, dragAmount ->
+                            dragX = if (alignEnd) {
+                                (dragX + dragAmount).coerceIn(-maxSwipePx, maxSwipePx * 0.65f)
+                            } else {
+                                (dragX + dragAmount).coerceIn(0f, maxSwipePx)
+                            }
+                            if (abs(dragX) > 2f) change.consume()
+                            val snapped = dragX
+                            scope.launch { swipeOffsetX.snapTo(snapped) }
+                            if (!swipeHapticFired && abs(snapped) >= swipeThresholdPx) {
+                                swipeHapticFired = true
+                                repository.haptics.tick()
+                            }
+                        },
+                    )
+                },
         ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                if (message.msgType == "quote") {
-                    LoveStatusPill(label = "Love note", iconRes = LoveIcons.Sparkle, tone = colors.textAccent)
-                    Spacer(modifier = Modifier.height(LoveSpacing.Space75))
+            // Subtle reply indicator revealed behind bubble as user swipes horizontally
+            if (swipeFraction > 0.08f) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .align(if (swipeOffsetX.value >= 0f) Alignment.CenterStart else Alignment.CenterEnd)
+                        .padding(horizontal = 8.dp)
+                        .size(34.dp)
+                        .graphicsLayer {
+                            alpha = swipeFraction
+                            val s = 0.65f + swipeFraction * 0.40f
+                            scaleX = s
+                            scaleY = s
+                        }
+                        .clip(CircleShape)
+                        .background(if (swipeFraction >= 0.99f) colors.actionPrimary else colors.surfacePrimary)
+                        .border(1.dp, colors.borderAction, CircleShape),
+                ) {
+                    LoveIcon(
+                        iconRes = LoveIcons.ArrowLeft,
+                        contentDescription = null,
+                        tint = if (swipeFraction >= 0.99f) colors.textOnAction else colors.textAccent,
+                        size = 16.dp,
+                    )
                 }
-                when {
-                    isGifUrl -> {
-                        val parts = message.bodyText.split("|", limit = 2)
-                        val gifUrl = parts.firstOrNull().orEmpty()
-                        val gifLabel = parts.getOrNull(1).orEmpty()
-                        val isNoto = gifUrl.contains("fonts.gstatic.com/s/e/notoemoji")
-                        AsyncImage(
-                            model = gifUrl,
-                            contentDescription = gifLabel.ifBlank { "Meme GIF" },
-                            contentScale = if (isNoto) ContentScale.Fit else ContentScale.Crop,
+            }
+
+            Box(
+                modifier = Modifier
+                    .align(if (alignEnd) Alignment.CenterEnd else Alignment.CenterStart)
+                    .fillMaxWidth(if (isVisualGif) 0.72f else 0.82f)
+                    .graphicsLayer {
+                        translationX = swipeOffsetX.value
+                        scaleX = bubbleScale
+                        scaleY = bubbleScale
+                    }
+                    .clip(bubbleShape)
+                    .background(if (alignEnd) colors.surfaceAccentSubtle else colors.surfacePrimary)
+                    .border(
+                        width = if (showReactionPicker || isHighlighted) 2.dp else 1.dp,
+                        color = if (showReactionPicker || isHighlighted || alignEnd) colors.borderAction else colors.borderPrimary,
+                        shape = bubbleShape,
+                    )
+                    .combinedClickable(
+                        interactionSource = bubbleInteraction,
+                        indication = ripple(bounded = true, color = colors.textAccent),
+                        onClick = {
+                            if (isMedia || (isEncryptedGif && message.viewOnce)) {
+                                onOpenMedia()
+                            } else {
+                                onTapToggleTimestamp()
+                            }
+                        },
+                        onLongClick = { onLongPressOpenPicker() },
+                    )
+                    .padding(LoveSpacing.Space100),
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    if (isBumped) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier
+                                .padding(bottom = 6.dp)
+                                .clip(RoundedCornerShape(LoveRadius.Full))
+                                .background(colors.surfaceSecondary.copy(alpha = 0.85f))
+                                .border(1.dp, colors.borderAction.copy(alpha = 0.55f), RoundedCornerShape(LoveRadius.Full))
+                                .let { mod ->
+                                    if (!message.replyToId.isNullOrBlank()) {
+                                        mod.clickable { onJumpToMessage(message.replyToId!!) }
+                                    } else mod
+                                }
+                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                        ) {
+                            LoveIcon(iconRes = LoveIcons.Sparkle, contentDescription = null, tint = colors.textAccent, size = 12.dp)
+                            Text(
+                                text = if (message.isFromMe) "You bumped this" else "$partnerName bumped this",
+                                style = LoveTheme.type.caption5,
+                                color = colors.textAccent,
+                            )
+                        }
+                    } else if (!message.replyToId.isNullOrBlank()) {
+                        // Quoted Reply Reference Pill (tap to scroll straight to the original message!)
+                        val quoteAuthor = when {
+                            repliedMessage == null -> "Original message"
+                            repliedMessage.isFromMe -> myName
+                            else -> partnerName
+                        }
+                        val quotePreview = when {
+                            repliedMessage == null -> "Tap to view"
+                            repliedMessage.msgType == "gif" || repliedMessage.msgType == "gif_vault" -> "GIF"
+                            repliedMessage.msgType == "photo" -> repliedMessage.bodyText.ifBlank { "Photo" }
+                            repliedMessage.msgType == "video" -> repliedMessage.bodyText.ifBlank { "Video" }
+                            else -> repliedMessage.bodyText
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = if (isNoto) 108.dp else 136.dp, max = if (isNoto) 128.dp else 210.dp)
-                                .clip(RoundedCornerShape(LoveRadius.R16)),
-                        )
-                    }
-                    isEncryptedGif && !message.viewOnce -> {
-                        val gifData = decryptedGifBytes
-                        if (gifData != null) {
-                            AsyncImage(
-                                model = gifData,
-                                contentDescription = "Keyboard GIF",
-                                contentScale = ContentScale.Crop,
+                                .padding(bottom = 8.dp)
+                                .clip(RoundedCornerShape(LoveRadius.R12))
+                                .background(colors.surfaceSecondary.copy(alpha = 0.80f))
+                                .border(1.dp, colors.borderSubtle, RoundedCornerShape(LoveRadius.R12))
+                                .clickable { onJumpToMessage(message.replyToId!!) }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                            Box(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 136.dp, max = 210.dp)
-                                    .clip(RoundedCornerShape(LoveRadius.R16)),
+                                    .width(3.dp)
+                                    .height(26.dp)
+                                    .clip(RoundedCornerShape(LoveRadius.Full))
+                                    .background(colors.actionPrimary),
                             )
-                        } else {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(120.dp)
-                                    .clip(RoundedCornerShape(LoveRadius.R16))
-                                    .background(colors.surfaceSecondary),
-                            ) {
-                                Text(text = "Loading GIF…", style = LoveTheme.type.caption4, color = colors.textSecondary)
-                            }
-                        }
-                    }
-                    isMedia || (isEncryptedGif && message.viewOnce) -> {
-                        val opened = message.viewOnce && message.viewedAtEpochMs != null
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(RoundedCornerShape(LoveRadius.R12))
-                                    .background(colors.surfaceSecondary),
-                            ) {
-                                LoveIcon(
-                                    iconRes = if (message.msgType == "video") LoveIcons.Video else LoveIcons.Images,
-                                    contentDescription = null,
-                                    tint = colors.iconAccent,
-                                    size = 20.dp,
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(LoveSpacing.Space100))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = if (opened) "View once opened" else message.bodyText,
-                                    style = LoveTheme.type.body4,
-                                    color = colors.textPrimary,
+                                    text = quoteAuthor,
+                                    style = LoveTheme.type.caption5,
+                                    color = colors.textAccent,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                    text = if (opened) "Cleared" else "Tap to view",
-                                    style = LoveTheme.type.caption5,
+                                    text = quotePreview,
+                                    style = LoveTheme.type.caption4,
                                     color = colors.textSecondary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
                     }
-                    else -> {
-                        Text(text = message.bodyText, style = LoveTheme.type.body3, color = colors.textPrimary)
+                    if (message.msgType == "quote") {
+                        LoveStatusPill(label = "Love note", iconRes = LoveIcons.Sparkle, tone = colors.textAccent)
+                        Spacer(modifier = Modifier.height(LoveSpacing.Space75))
                     }
-                }
-
-                Spacer(modifier = Modifier.height(LoveSpacing.Space50))
-                val timestampRowModifier = if (isMedia || (isEncryptedGif && message.viewOnce)) {
-                    Modifier
-                        .fillMaxWidth()
-                        .combinedClickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = onTapToggleTimestamp,
-                            onLongClick = onLongPressOpenPicker,
-                        )
-                } else {
-                    Modifier.fillMaxWidth()
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = timestampRowModifier,
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(text = timeStr, style = LoveTheme.type.monoCaption, color = colors.textTertiary)
-                        if (deliveryState != null) {
-                            val seenPop by animateFloatAsState(
-                                targetValue = if (deliveryState == ChatDeliveryState.SEEN && !reducedMotion) 1.08f else 1f,
-                                animationSpec = if (reducedMotion) tween(0) else spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium),
-                                label = "receipt_pop_${message.id}",
+                    when {
+                        isGifUrl -> {
+                            val parts = message.bodyText.split("|", limit = 2)
+                            val gifUrl = parts.firstOrNull().orEmpty()
+                            val gifLabel = parts.getOrNull(1).orEmpty()
+                            val isNoto = gifUrl.contains("fonts.gstatic.com/s/e/notoemoji")
+                            AsyncImage(
+                                model = gifUrl,
+                                contentDescription = gifLabel.ifBlank { "Meme GIF" },
+                                contentScale = if (isNoto) ContentScale.Fit else ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = if (isNoto) 108.dp else 136.dp, max = if (isNoto) 128.dp else 210.dp)
+                                    .clip(RoundedCornerShape(LoveRadius.R16)),
                             )
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                modifier = Modifier.graphicsLayer { scaleX = seenPop; scaleY = seenPop },
-                            ) {
-                                when (deliveryState) {
-                                    ChatDeliveryState.SENDING -> Text(text = "· sending", style = LoveTheme.type.caption5, color = colors.textTertiary)
-                                    ChatDeliveryState.SENT -> Text(text = "♡ sent", style = LoveTheme.type.caption5, color = colors.textTertiary)
-                                    ChatDeliveryState.DELIVERED -> Text(text = "✦ delivered", style = LoveTheme.type.caption5, color = colors.textSecondary)
-                                    ChatDeliveryState.SEEN -> {
-                                        if (isLatestOutgoing && partnerAvatarBmp != null) {
-                                            Image(
-                                                bitmap = partnerAvatarBmp,
-                                                contentDescription = "Seen by $partnerName",
-                                                contentScale = ContentScale.Crop,
-                                                modifier = Modifier
-                                                    .size(14.dp)
-                                                    .clip(CircleShape)
-                                                    .border(1.dp, colors.actionPrimary, CircleShape),
+                        }
+                        isEncryptedGif && !message.viewOnce -> {
+                            val gifData = decryptedGifBytes
+                            if (gifData != null) {
+                                AsyncImage(
+                                    model = gifData,
+                                    contentDescription = "Keyboard GIF",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 136.dp, max = 210.dp)
+                                        .clip(RoundedCornerShape(LoveRadius.R16)),
+                                )
+                            } else {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(120.dp)
+                                        .clip(RoundedCornerShape(LoveRadius.R16))
+                                        .background(colors.surfaceSecondary),
+                                ) {
+                                    Text(text = "Loading GIF…", style = LoveTheme.type.caption4, color = colors.textSecondary)
+                                }
+                            }
+                        }
+                        isMedia || (isEncryptedGif && message.viewOnce) -> {
+                            val opened = message.viewOnce && message.viewedAtEpochMs != null
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(RoundedCornerShape(LoveRadius.R12))
+                                        .background(colors.surfaceSecondary),
+                                ) {
+                                    LoveIcon(
+                                        iconRes = if (message.msgType == "video") LoveIcons.Video else LoveIcons.Images,
+                                        contentDescription = null,
+                                        tint = colors.iconAccent,
+                                        size = 20.dp,
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(LoveSpacing.Space100))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (opened) "View once opened" else message.bodyText,
+                                        style = LoveTheme.type.body4,
+                                        color = colors.textPrimary,
+                                    )
+                                    Text(
+                                        text = if (opened) "Cleared" else "Tap to view",
+                                        style = LoveTheme.type.caption5,
+                                        color = colors.textSecondary,
+                                    )
+                                }
+                            }
+                        }
+                        else -> {
+                            // Link-aware text renderer: URLs open cleanly in browser while normal text stays fast!
+                            val links = remember(message.bodyText) { ChatLinkAndPresenceHelper.extractUrls(message.bodyText) }
+                            if (links.isEmpty()) {
+                                Text(text = message.bodyText, style = LoveTheme.type.body3, color = colors.textPrimary)
+                            } else {
+                                val annotated = remember(message.bodyText, links, colors.textAccent) {
+                                    buildAnnotatedString {
+                                        append(message.bodyText)
+                                        links.forEach { link ->
+                                            addLink(
+                                                url = LinkAnnotation.Url(
+                                                    url = link.launchUrl,
+                                                    styles = TextLinkStyles(
+                                                        style = SpanStyle(
+                                                            color = colors.textAccent,
+                                                            textDecoration = TextDecoration.Underline,
+                                                        ),
+                                                    ),
+                                                    linkInteractionListener = {
+                                                        openChatUrlSafely(context, link.launchUrl)
+                                                    },
+                                                ),
+                                                start = link.startIndex,
+                                                end = link.endIndex,
                                             )
                                         }
-                                        Text(
-                                            text = if (isLatestOutgoing) "♥ seen" else "♥",
-                                            style = LoveTheme.type.caption5,
-                                            color = colors.textAccent,
-                                        )
+                                    }
+                                }
+                                Text(text = annotated, style = LoveTheme.type.body3, color = colors.textPrimary)
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(LoveSpacing.Space50))
+                    val timestampRowModifier = if (isMedia || (isEncryptedGif && message.viewOnce)) {
+                        Modifier
+                            .fillMaxWidth()
+                            .combinedClickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = onTapToggleTimestamp,
+                                onLongClick = onLongPressOpenPicker,
+                            )
+                    } else {
+                        Modifier.fillMaxWidth()
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = timestampRowModifier,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(text = timeStr, style = LoveTheme.type.monoCaption, color = colors.textTertiary)
+                            if (isPinned) {
+                                Text(text = "★ pinned", style = LoveTheme.type.caption5, color = colors.textAccent)
+                            }
+                            if (deliveryState != null) {
+                                val seenPop by animateFloatAsState(
+                                    targetValue = if (deliveryState == ChatDeliveryState.SEEN && !reducedMotion) 1.08f else 1f,
+                                    animationSpec = if (reducedMotion) tween(0) else spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium),
+                                    label = "receipt_pop_${message.id}",
+                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                    modifier = Modifier.graphicsLayer { scaleX = seenPop; scaleY = seenPop },
+                                ) {
+                                    when (deliveryState) {
+                                        ChatDeliveryState.SENDING -> Text(text = "· sending", style = LoveTheme.type.caption5, color = colors.textTertiary)
+                                        ChatDeliveryState.SENT -> Text(text = "♡ sent", style = LoveTheme.type.caption5, color = colors.textTertiary)
+                                        ChatDeliveryState.DELIVERED -> Text(text = "✦ delivered", style = LoveTheme.type.caption5, color = colors.textSecondary)
+                                        ChatDeliveryState.SEEN -> {
+                                            if (isLatestOutgoing && partnerAvatarBmp != null) {
+                                                Image(
+                                                    bitmap = partnerAvatarBmp,
+                                                    contentDescription = "Seen by $partnerName",
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier
+                                                        .size(14.dp)
+                                                        .clip(CircleShape)
+                                                        .border(1.dp, colors.actionPrimary, CircleShape),
+                                                )
+                                            }
+                                            Text(
+                                                text = if (isLatestOutgoing) "♥ seen" else "♥",
+                                                style = LoveTheme.type.caption5,
+                                                color = colors.textAccent,
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
-                    AnimatedVisibility(
-                        visible = !message.reaction.isNullOrBlank(),
-                        enter = if (reducedMotion) fadeIn(tween(0)) else scaleIn(
-                            initialScale = 0.25f,
-                            animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
-                        ) + fadeIn(tween(120)),
-                        exit = fadeOut(tween(100)) + scaleOut(targetScale = 0.4f),
-                    ) {
-                        val rx = message.reaction.orEmpty()
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(LoveRadius.Full))
-                                .background(colors.surfaceSecondary)
-                                .border(1.dp, colors.borderAction, RoundedCornerShape(LoveRadius.Full))
-                                .combinedClickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null,
-                                    onClick = onLongPressOpenPicker,
-                                    onLongClick = onLongPressOpenPicker,
-                                )
-                                .padding(horizontal = LoveSpacing.Space75, vertical = 2.dp),
+                        AnimatedVisibility(
+                            visible = !message.reaction.isNullOrBlank(),
+                            enter = if (reducedMotion) fadeIn(tween(0)) else scaleIn(
+                                initialScale = 0.25f,
+                                animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+                            ) + fadeIn(tween(120)),
+                            exit = fadeOut(tween(100)) + scaleOut(targetScale = 0.4f),
                         ) {
-                            Text(
-                                text = if (rx == "Loved") "❤️" else rx,
-                                fontSize = 14.sp,
-                            )
+                            val rx = message.reaction.orEmpty()
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(LoveRadius.Full))
+                                    .background(colors.surfaceSecondary)
+                                    .border(1.dp, colors.borderAction, RoundedCornerShape(LoveRadius.Full))
+                                    .combinedClickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                        onClick = onLongPressOpenPicker,
+                                        onLongClick = onLongPressOpenPicker,
+                                    )
+                                    .padding(horizontal = LoveSpacing.Space75, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    text = if (rx == "Loved") "❤️" else rx,
+                                    fontSize = 14.sp,
+                                )
+                            }
                         }
                     }
                 }
@@ -1792,6 +2279,38 @@ private fun ChatBubbleItem(
                 modifier = Modifier.padding(top = 4.dp, start = 8.dp, end = 8.dp),
             )
         }
+    }
+}
+
+@Composable
+private fun ChatActionMiniPill(
+    iconRes: Int,
+    label: String,
+    active: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val colors = LoveTheme.colors
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        modifier = Modifier
+            .clip(RoundedCornerShape(LoveRadius.Full))
+            .background(if (active) colors.actionPrimary else colors.surfacePrimary)
+            .border(1.dp, if (active) colors.actionPrimary else colors.borderAction, RoundedCornerShape(LoveRadius.Full))
+            .clickable { onClick() }
+            .padding(horizontal = 11.dp, vertical = 6.dp),
+    ) {
+        LoveIcon(
+            iconRes = iconRes,
+            contentDescription = label,
+            tint = if (active) colors.textOnAction else colors.textAccent,
+            size = 13.dp,
+        )
+        Text(
+            text = label,
+            style = LoveTheme.type.caption4,
+            color = if (active) colors.textOnAction else colors.textPrimary,
+        )
     }
 }
 
@@ -1836,7 +2355,7 @@ private fun AnimatedReactionEmojiButton(
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
-            .size(44.dp)
+            .size(39.dp)
             .graphicsLayer {
                 val s = entryScale.value * pressScale
                 scaleX = s
@@ -1851,7 +2370,7 @@ private fun AnimatedReactionEmojiButton(
                 onClick = onClick,
             ),
     ) {
-        Text(text = emoji, fontSize = 21.sp)
+        Text(text = emoji, fontSize = 19.sp)
     }
 }
 

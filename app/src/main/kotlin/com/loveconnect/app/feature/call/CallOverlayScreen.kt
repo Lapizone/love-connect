@@ -2,28 +2,29 @@ package com.loveconnect.app.feature.call
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.BitmapFactory
-import android.graphics.Outline
-import android.graphics.drawable.GradientDrawable
-import android.view.View
-import android.view.ViewOutlineProvider
-import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.unit.Dp
+import android.graphics.SurfaceTexture
+import android.view.TextureView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -32,10 +33,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -51,12 +54,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
@@ -66,6 +76,8 @@ import com.loveconnect.core.common.model.ActiveCallState
 import com.loveconnect.core.common.model.CallStatus
 import com.loveconnect.core.common.model.CallType
 import com.loveconnect.core.common.model.PokePattern
+import com.loveconnect.core.common.time.LoveTimeFormatter
+import com.loveconnect.core.designsystem.components.LocalUse24HourTime
 import com.loveconnect.core.designsystem.components.LoveButton
 import com.loveconnect.core.designsystem.components.LoveButtonVariant
 import com.loveconnect.core.designsystem.components.LoveIcon
@@ -78,13 +90,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.webrtc.RendererCommon
-import org.webrtc.SurfaceViewRenderer
+import org.webrtc.EglBase
+import org.webrtc.EglRenderer
+import org.webrtc.GlRectDrawer
+import org.webrtc.VideoSink
 import java.io.File
-import com.loveconnect.core.common.time.LoveTimeFormatter
-import com.loveconnect.core.designsystem.components.LocalUse24HourTime
-import java.util.Date
-import java.util.Locale
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.roundToInt
 
 @Composable
 fun CallOverlayHost(
@@ -121,39 +135,38 @@ fun CallOverlayHost(
 
     if (callState.status == CallStatus.IDLE) return
 
-    // In Android System PiP mode, render ONLY the live remote video cleanly without overlapping banner chrome
-    if (isInSystemPip) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color(0xFF0E0D0E)),
-        ) {
-            if (callState.callType == CallType.VIDEO) {
-                WebRtcSurfaceView(
-                    eglContext = repository.callManager.sharedEglContext(),
-                    mirror = false,
-                    zOrderMediaOverlay = false,
-                    onAttach = { repository.callManager.attachRemoteRenderer(it) },
-                    onDetach = { repository.callManager.attachRemoteRenderer(null) },
-                    modifier = Modifier.fillMaxSize(),
-                )
-            } else {
-                Text(
-                    text = profile.partnerName,
-                    style = LoveTheme.type.title3,
-                    color = Color.White,
-                )
+    var partnerAvatarBmp by remember(profile.partnerAvatarPath) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(profile.partnerAvatarPath) {
+        partnerAvatarBmp = if (profile.partnerAvatarPath.isNotBlank()) {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val f = File(profile.partnerAvatarPath)
+                    if (f.exists() && f.length() > 0L) BitmapFactory.decodeFile(f.absolutePath)?.asImageBitmap() else null
+                }.getOrNull()
             }
-        }
+        } else null
+    }
+
+    // Android System Picture-in-Picture mode: TextureView + identity-checked detach prevents black screens
+    if (isInSystemPip) {
+        SystemCallPipSurface(
+            repository = repository,
+            state = callState,
+            partnerName = profile.partnerName,
+            partnerAvatarBmp = partnerAvatarBmp,
+        )
         return
     }
 
+    // Draggable In-App Floating PiP so the user can navigate Us, Chat, Atlas, Space, etc. while staying on call
     if (callState.isMinimizedPip && callState.status != CallStatus.RINGING_INCOMING) {
-        MinimizedCallPipBanner(
+        FloatingInAppCallPip(
+            repository = repository,
             state = callState,
             partnerName = profile.partnerName,
+            partnerAvatarBmp = partnerAvatarBmp,
             onExpand = { repository.callManager.setMinimizedPip(false) },
+            onToggleMute = { repository.callManager.toggleMute() },
             onEnd = { repository.endOrDeclineCall() },
         )
         return
@@ -174,9 +187,122 @@ fun CallOverlayHost(
         repository = repository,
         state = callState,
         partnerName = profile.partnerName,
-        partnerAvatarPath = profile.partnerAvatarPath,
+        partnerAvatarBmp = partnerAvatarBmp,
         onEnterSystemPip = onEnterSystemPip,
     )
+}
+
+@Composable
+private fun SystemCallPipSurface(
+    repository: LoveRepository,
+    state: ActiveCallState,
+    partnerName: String,
+    partnerAvatarBmp: ImageBitmap?,
+) {
+    val colors = LoveTheme.colors
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(state.status, state.startedAtEpochMs) {
+        while (state.status == CallStatus.CONNECTED) {
+            nowMs = System.currentTimeMillis()
+            delay(1_000L)
+        }
+    }
+    val durationLabel = remember(nowMs, state.startedAtEpochMs, state.status) {
+        if (state.status != CallStatus.CONNECTED || state.startedAtEpochMs == 0L) {
+            state.statusNote.ifBlank { "Live" }
+        } else {
+            val sec = ((nowMs - state.startedAtEpochMs) / 1000L).coerceAtLeast(0L)
+            "%02d:%02d".format(sec / 60, sec % 60)
+        }
+    }
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF100E10)),
+    ) {
+        // Fallback partner badge behind video (visible while first frame arrives or for voice calls)
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(56.dp)
+                    .clip(CircleShape)
+                    .background(colors.surfacePrimary)
+                    .border(1.5.dp, colors.actionPrimary, CircleShape),
+            ) {
+                if (partnerAvatarBmp != null) {
+                    Image(
+                        bitmap = partnerAvatarBmp,
+                        contentDescription = partnerName,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    Text(
+                        text = partnerName.take(1).uppercase(),
+                        style = LoveTheme.type.title2,
+                        color = colors.textPrimary,
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = partnerName,
+                style = LoveTheme.type.caption2,
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = durationLabel,
+                style = LoveTheme.type.monoCaption,
+                color = colors.success,
+                maxLines = 1,
+            )
+        }
+
+        // Live remote video TextureView on top when video call
+        if (state.callType == CallType.VIDEO) {
+            WebRtcTextureVideoView(
+                rendererName = "sys_pip_remote",
+                eglContext = repository.callManager.sharedEglContext(),
+                mirror = false,
+                onAttach = { repository.callManager.attachRemoteRenderer(it) },
+                onDetach = { sink, onDone -> repository.callManager.detachRemoteRenderer(sink, onDone) },
+                modifier = Modifier.fillMaxSize(),
+            )
+            // Subtle bottom name + timer scrim inside System PiP
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f)),
+                        ),
+                    )
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(colors.success),
+                )
+                Text(
+                    text = "$partnerName · $durationLabel",
+                    style = LoveTheme.type.caption5,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -184,25 +310,15 @@ private fun FullScreenCallSurface(
     repository: LoveRepository,
     state: ActiveCallState,
     partnerName: String,
-    partnerAvatarPath: String,
+    partnerAvatarBmp: ImageBitmap?,
     onEnterSystemPip: () -> Unit,
 ) {
     val colors = LoveTheme.colors
     val scope = rememberCoroutineScope()
+    val config = LocalConfiguration.current
+    val isLandscape = config.orientation == Configuration.ORIENTATION_LANDSCAPE
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var heartbeatFlash by remember { mutableStateOf(false) }
-    var partnerAvatarBmp by remember(partnerAvatarPath) { mutableStateOf<ImageBitmap?>(null) }
-
-    LaunchedEffect(partnerAvatarPath) {
-        partnerAvatarBmp = if (partnerAvatarPath.isNotBlank()) {
-            withContext(Dispatchers.IO) {
-                runCatching {
-                    val f = File(partnerAvatarPath)
-                    if (f.exists() && f.length() > 0L) BitmapFactory.decodeFile(f.absolutePath)?.asImageBitmap() else null
-                }.getOrNull()
-            }
-        } else null
-    }
 
     LaunchedEffect(state.status, state.startedAtEpochMs) {
         while (state.status == CallStatus.CONNECTED) {
@@ -233,25 +349,26 @@ private fun FullScreenCallSurface(
             .fillMaxSize()
             .background(Color(0xFF0E0D0E)),
     ) {
-        // Remote WebRTC Video Renderer (when in Video call and connected)
+        // Remote WebRTC Video Renderer (TextureView -> clean HWUI scaling + smooth System/In-App PiP handoff)
         if (state.callType == CallType.VIDEO && state.status == CallStatus.CONNECTED) {
-            WebRtcSurfaceView(
+            WebRtcTextureVideoView(
+                rendererName = "full_remote",
                 eglContext = repository.callManager.sharedEglContext(),
                 mirror = false,
                 onAttach = { repository.callManager.attachRemoteRenderer(it) },
-                onDetach = { repository.callManager.attachRemoteRenderer(null) },
+                onDetach = { sink, onDone -> repository.callManager.detachRemoteRenderer(sink, onDone) },
                 modifier = Modifier.fillMaxSize(),
             )
         }
 
-        // Top Bar: Call Type pill + Minimize PiP + Sleep Call toggle
+        // Top Bar: Call Type pill + In-App PiP + Android System Pop-Out + Sleep Call
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(horizontal = LoveSpacing.Space200, vertical = LoveSpacing.Space200),
+                .padding(horizontal = LoveSpacing.Space200, vertical = if (isLandscape) LoveSpacing.Space100 else LoveSpacing.Space200),
         ) {
             LoveStatusPill(
                 label = if (state.callType == CallType.VIDEO) "Video call" else "Voice call",
@@ -260,21 +377,24 @@ private fun FullScreenCallSurface(
             )
             if (state.status != CallStatus.RINGING_INCOMING) {
                 Row(horizontalArrangement = Arrangement.spacedBy(LoveSpacing.Space75)) {
+                    CallTopActionPill(
+                        iconRes = LoveIcons.Minimize,
+                        label = "In-app",
+                        contentDescription = "Minimize call inside Love Connect",
+                        onClick = { repository.callManager.setMinimizedPip(true) },
+                    )
+                    if (state.callType == CallType.VIDEO || state.status == CallStatus.CONNECTED) {
+                        CallTopActionPill(
+                            iconRes = LoveIcons.NavigationArrow,
+                            label = "PiP",
+                            contentDescription = "Pop out into Android Picture-in-Picture",
+                            onClick = { onEnterSystemPip() },
+                        )
+                    }
                     CallTopIconButton(
                         iconRes = LoveIcons.Moon,
                         contentDescription = "Sleep call mode",
                         onClick = { repository.callManager.toggleSleepMode() },
-                    )
-                    CallTopIconButton(
-                        iconRes = LoveIcons.Minimize,
-                        contentDescription = "Minimize to PiP",
-                        onClick = {
-                            if (state.callType == CallType.VIDEO && state.status == CallStatus.CONNECTED) {
-                                onEnterSystemPip()
-                            } else {
-                                repository.callManager.setMinimizedPip(true)
-                            }
-                        },
                     )
                 }
             }
@@ -286,7 +406,9 @@ private fun FullScreenCallSurface(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier.align(Alignment.Center),
             ) {
-                Box(contentAlignment = Alignment.Center, modifier = Modifier.size(168.dp)) {
+                val outerSize = if (isLandscape) 120.dp else 168.dp
+                val avatarSize = if (isLandscape) 80.dp else 104.dp
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.size(outerSize)) {
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         val base = size.minDimension / 2f
                         drawCircle(
@@ -302,14 +424,14 @@ private fun FullScreenCallSurface(
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .size(104.dp)
+                            .size(avatarSize)
                             .clip(CircleShape)
                             .background(colors.surfacePrimary)
                             .border(2.dp, colors.actionPrimary, CircleShape),
                     ) {
                         if (partnerAvatarBmp != null) {
                             Image(
-                                bitmap = partnerAvatarBmp!!,
+                                bitmap = partnerAvatarBmp,
                                 contentDescription = partnerName,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize(),
@@ -323,7 +445,7 @@ private fun FullScreenCallSurface(
                         }
                     }
                 }
-                Spacer(modifier = Modifier.height(LoveSpacing.Space200))
+                Spacer(modifier = Modifier.height(if (isLandscape) LoveSpacing.Space75 else LoveSpacing.Space200))
                 Text(
                     text = partnerName,
                     style = LoveTheme.type.heading4,
@@ -346,28 +468,37 @@ private fun FullScreenCallSurface(
             }
         }
 
-        // Local Self-Preview PiP (in Video Calls when camera enabled — hardware-clipped inside rounded border!)
+        // Local Self-Preview Camera Frame (TextureView clipped natively by Compose RoundedCornerShape -> ZERO sharp corner overflow!)
         if (state.callType == CallType.VIDEO && state.isVideoEnabled && state.status != CallStatus.RINGING_INCOMING) {
+            val previewShape = RoundedCornerShape(LoveRadius.R16)
+            val previewW = if (isLandscape) 152.dp else 114.dp
+            val previewH = if (isLandscape) 100.dp else 158.dp
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .statusBarsPadding()
-                    .padding(top = 84.dp, end = LoveSpacing.Space200)
-                    .size(width = 112.dp, height = 156.dp)
-                    .clip(RoundedCornerShape(LoveRadius.R16))
+                    .padding(top = if (isLandscape) 64.dp else 84.dp, end = LoveSpacing.Space200)
+                    .size(width = previewW, height = previewH)
+                    .shadow(10.dp, previewShape)
+                    .clip(previewShape)
                     .background(Color(0xFF1D1A1C))
-                    .border(1.5.dp, colors.borderAction, RoundedCornerShape(LoveRadius.R16))
-                    .padding(1.5.dp),
+                    .border(2.dp, colors.borderAction, previewShape),
             ) {
-                WebRtcSurfaceView(
+                WebRtcTextureVideoView(
+                    rendererName = "full_local",
                     eglContext = repository.callManager.sharedEglContext(),
                     mirror = state.isFrontCamera,
-                    zOrderMediaOverlay = true,
-                    cornerRadius = LoveRadius.R16 - 1.5.dp,
-                    borderColorArgb = colors.borderAction.toArgb(),
                     onAttach = { repository.callManager.attachLocalRenderer(it) },
-                    onDetach = { repository.callManager.attachLocalRenderer(null) },
-                    modifier = Modifier.fillMaxSize(),
+                    onDetach = { sink, onDone -> repository.callManager.detachLocalRenderer(sink, onDone) },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(previewShape),
+                )
+                // Crisp inner frame highlight so rounded border always reads cleanly over bright lighting
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .border(2.dp, colors.borderAction, previewShape),
                 )
             }
         }
@@ -377,9 +508,13 @@ private fun FullScreenCallSurface(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
+                .widthIn(max = 520.dp)
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = LoveSpacing.Space200, vertical = LoveSpacing.Space300),
+                .padding(
+                    horizontal = LoveSpacing.Space200,
+                    vertical = if (isLandscape) LoveSpacing.Space100 else LoveSpacing.Space300,
+                ),
         ) {
             if (state.callType == CallType.VIDEO && state.status == CallStatus.CONNECTED) {
                 Text(
@@ -387,7 +522,7 @@ private fun FullScreenCallSurface(
                     style = LoveTheme.type.monoCaption,
                     color = Color(0xFFEAE4E6),
                 )
-                Spacer(modifier = Modifier.height(LoveSpacing.Space100))
+                Spacer(modifier = Modifier.height(LoveSpacing.Space75))
             }
 
             if (state.status == CallStatus.RINGING_INCOMING) {
@@ -474,6 +609,320 @@ private fun FullScreenCallSurface(
     }
 }
 
+/**
+ * Draggable Floating In-App Picture-in-Picture Call Window.
+ * Leaves the entire app interactive underneath so both partners can browse Us, Chat, Atlas,
+ * Calendar, Vault, or Games while keeping the live video/voice call visible on top.
+ */
+@Composable
+private fun FloatingInAppCallPip(
+    repository: LoveRepository,
+    state: ActiveCallState,
+    partnerName: String,
+    partnerAvatarBmp: ImageBitmap?,
+    onExpand: () -> Unit,
+    onToggleMute: () -> Unit,
+    onEnd: () -> Unit,
+) {
+    val colors = LoveTheme.colors
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    val isVideo = state.callType == CallType.VIDEO
+
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(state.status, state.startedAtEpochMs) {
+        while (state.status == CallStatus.CONNECTED) {
+            nowMs = System.currentTimeMillis()
+            delay(1_000L)
+        }
+    }
+    val durationLabel = remember(nowMs, state.startedAtEpochMs, state.status) {
+        if (state.status != CallStatus.CONNECTED || state.startedAtEpochMs == 0L) {
+            "Live"
+        } else {
+            val sec = ((nowMs - state.startedAtEpochMs) / 1000L).coerceAtLeast(0L)
+            "%02d:%02d".format(sec / 60, sec % 60)
+        }
+    }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding(),
+    ) {
+        val cardWidthDp = if (isVideo) 142.dp else 232.dp
+        val cardHeightDp = if (isVideo) 202.dp else 68.dp
+        val marginPx = with(density) { 14.dp.toPx() }
+        val maxX = with(density) { (maxWidth - cardWidthDp).toPx() }.coerceAtLeast(marginPx)
+        val clampedMaxX = (maxX - marginPx).coerceAtLeast(marginPx)
+        val maxY = with(density) { (maxHeight - cardHeightDp - 84.dp).toPx() }.coerceAtLeast(marginPx)
+
+        val offsetX = remember { Animatable(clampedMaxX) }
+        val offsetY = remember { Animatable(with(density) { 64.dp.toPx() }.coerceIn(marginPx, maxY)) }
+
+        LaunchedEffect(clampedMaxX, maxY) {
+            offsetX.snapTo(offsetX.value.coerceIn(marginPx, clampedMaxX))
+            offsetY.snapTo(offsetY.value.coerceIn(marginPx, maxY))
+        }
+
+        val shape = RoundedCornerShape(LoveRadius.R16)
+
+        Box(
+            modifier = Modifier
+                .offset { IntOffset(offsetX.value.roundToInt(), offsetY.value.roundToInt()) }
+                .size(width = cardWidthDp, height = cardHeightDp)
+                .shadow(14.dp, shape)
+                .clip(shape)
+                .background(Color(0xFF151315))
+                .border(1.5.dp, colors.actionPrimary, shape)
+                .pointerInput(clampedMaxX, maxY) {
+                    detectDragGestures(
+                        onDragEnd = {
+                            scope.launch {
+                                val midX = (marginPx + clampedMaxX) / 2f
+                                val snapX = if (offsetX.value < midX) marginPx else clampedMaxX
+                                offsetX.animateTo(
+                                    snapX,
+                                    spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow),
+                                )
+                            }
+                        },
+                    ) { change, dragAmount ->
+                        change.consume()
+                        scope.launch {
+                            offsetX.snapTo((offsetX.value + dragAmount.x).coerceIn(marginPx, clampedMaxX))
+                            offsetY.snapTo((offsetY.value + dragAmount.y).coerceIn(marginPx, maxY))
+                        }
+                    }
+                }
+                .clickable { onExpand() },
+        ) {
+            if (isVideo) {
+                // Fallback partner emblem beneath live video
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(54.dp)
+                            .clip(CircleShape)
+                            .background(colors.surfacePrimary)
+                            .border(1.5.dp, colors.actionPrimary, CircleShape),
+                    ) {
+                        if (partnerAvatarBmp != null) {
+                            Image(
+                                bitmap = partnerAvatarBmp,
+                                contentDescription = partnerName,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        } else {
+                            Text(
+                                text = partnerName.take(1).uppercase(),
+                                style = LoveTheme.type.title2,
+                                color = colors.textPrimary,
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = partnerName,
+                        style = LoveTheme.type.caption4,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                // Live Remote WebRTC TextureView inside the rounded In-App PiP card
+                if (state.status == CallStatus.CONNECTED) {
+                    WebRtcTextureVideoView(
+                        rendererName = "inapp_pip_remote",
+                        eglContext = repository.callManager.sharedEglContext(),
+                        mirror = false,
+                        onAttach = { repository.callManager.attachRemoteRenderer(it) },
+                        onDetach = { sink, onDone -> repository.callManager.detachRemoteRenderer(sink, onDone) },
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(shape),
+                    )
+                }
+
+                // Top status strip
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .fillMaxWidth()
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Black.copy(alpha = 0.72f), Color.Transparent),
+                            ),
+                        )
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(colors.success),
+                        )
+                        Text(
+                            text = durationLabel,
+                            style = LoveTheme.type.monoCaption,
+                            color = Color.White,
+                        )
+                    }
+                    Text(
+                        text = "Tap",
+                        style = LoveTheme.type.caption5,
+                        color = Color.White.copy(alpha = 0.85f),
+                    )
+                }
+
+                // Bottom quick Mute + End controls inside the PiP window
+                Row(
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.80f)),
+                            ),
+                        )
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(if (state.isMuted) colors.actionPrimary else Color(0xFF2A2528).copy(alpha = 0.92f))
+                            .clickable { onToggleMute() },
+                    ) {
+                        LoveIcon(
+                            iconRes = if (state.isMuted) LoveIcons.MicrophoneSlash else LoveIcons.Microphone,
+                            contentDescription = "Mute",
+                            tint = if (state.isMuted) colors.textOnAction else Color.White,
+                            size = 16.dp,
+                        )
+                    }
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(colors.error)
+                            .clickable { onEnd() },
+                    ) {
+                        LoveIcon(
+                            iconRes = LoveIcons.PhoneDisconnect,
+                            contentDescription = "End call",
+                            tint = Color.White,
+                            size = 16.dp,
+                        )
+                    }
+                }
+            } else {
+                // Sleek floating voice call pill
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 10.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(colors.surfacePrimary)
+                                .border(1.5.dp, colors.success, CircleShape),
+                        ) {
+                            if (partnerAvatarBmp != null) {
+                                Image(
+                                    bitmap = partnerAvatarBmp,
+                                    contentDescription = partnerName,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            } else {
+                                LoveIcon(
+                                    iconRes = LoveIcons.Phone,
+                                    contentDescription = null,
+                                    tint = colors.success,
+                                    size = 18.dp,
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Column {
+                            Text(
+                                text = partnerName,
+                                style = LoveTheme.type.title4,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "$durationLabel · Tap",
+                                style = LoveTheme.type.caption5,
+                                color = colors.success,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(if (state.isMuted) colors.actionPrimary else Color(0xFF2A2528))
+                                .clickable { onToggleMute() },
+                        ) {
+                            LoveIcon(
+                                iconRes = if (state.isMuted) LoveIcons.MicrophoneSlash else LoveIcons.Microphone,
+                                contentDescription = "Toggle mute",
+                                tint = if (state.isMuted) colors.textOnAction else Color.White,
+                                size = 16.dp,
+                            )
+                        }
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(colors.error)
+                                .clickable { onEnd() },
+                        ) {
+                            LoveIcon(
+                                iconRes = LoveIcons.PhoneDisconnect,
+                                contentDescription = "End call",
+                                tint = Color.White,
+                                size = 16.dp,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun SleepCallBedsideScreen(
     state: ActiveCallState,
@@ -542,67 +991,25 @@ private fun SleepCallBedsideScreen(
 }
 
 @Composable
-private fun MinimizedCallPipBanner(
-    state: ActiveCallState,
-    partnerName: String,
-    onExpand: () -> Unit,
-    onEnd: () -> Unit,
+private fun CallTopActionPill(
+    iconRes: Int,
+    label: String,
+    contentDescription: String,
+    onClick: () -> Unit,
 ) {
-    val colors = LoveTheme.colors
-    Box(
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
         modifier = Modifier
-            .fillMaxWidth()
-            .statusBarsPadding()
-            .padding(horizontal = LoveSpacing.Space200, vertical = LoveSpacing.Space75),
+            .defaultMinSize(minHeight = 40.dp)
+            .clip(RoundedCornerShape(LoveRadius.R12))
+            .background(Color(0xFF1F1C1E).copy(alpha = 0.92f))
+            .border(1.dp, Color(0xFF383235), RoundedCornerShape(LoveRadius.R12))
+            .clickable { onClick() }
+            .padding(horizontal = 10.dp, vertical = 8.dp),
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(LoveRadius.R16))
-                .background(colors.surfacePrimary)
-                .border(1.dp, colors.actionPrimary, RoundedCornerShape(LoveRadius.R16))
-                .clickable { onExpand() }
-                .padding(horizontal = LoveSpacing.Space100, vertical = LoveSpacing.Space75),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                LoveIcon(
-                    iconRes = if (state.callType == CallType.VIDEO) LoveIcons.Video else LoveIcons.Phone,
-                    contentDescription = null,
-                    tint = colors.success,
-                    size = 18.dp,
-                )
-                Spacer(modifier = Modifier.width(LoveSpacing.Space75))
-                Column {
-                    Text(
-                        text = "On call with $partnerName",
-                        style = LoveTheme.type.title4,
-                        color = colors.textPrimary,
-                    )
-                    Text(
-                        text = "Tap to return",
-                        style = LoveTheme.type.caption5,
-                        color = colors.success,
-                    )
-                }
-            }
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .defaultMinSize(minWidth = LoveSpacing.MinTouchTarget, minHeight = LoveSpacing.MinTouchTarget)
-                    .clip(CircleShape)
-                    .background(colors.error)
-                    .clickable { onEnd() },
-            ) {
-                LoveIcon(
-                    iconRes = LoveIcons.PhoneDisconnect,
-                    contentDescription = "End call",
-                    tint = Color.White,
-                    size = 18.dp,
-                )
-            }
-        }
+        LoveIcon(iconRes = iconRes, contentDescription = contentDescription, tint = Color.White, size = 16.dp)
+        Text(text = label, style = LoveTheme.type.caption4, color = Color.White, maxLines = 1)
     }
 }
 
@@ -615,13 +1022,13 @@ private fun CallTopIconButton(
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
-            .defaultMinSize(minWidth = LoveSpacing.MinTouchTarget, minHeight = LoveSpacing.MinTouchTarget)
+            .defaultMinSize(minWidth = 40.dp, minHeight = 40.dp)
             .clip(RoundedCornerShape(LoveRadius.R12))
-            .background(Color(0xFF1F1C1E))
+            .background(Color(0xFF1F1C1E).copy(alpha = 0.92f))
             .border(1.dp, Color(0xFF383235), RoundedCornerShape(LoveRadius.R12))
             .clickable { onClick() },
     ) {
-        LoveIcon(iconRes = iconRes, contentDescription = contentDescription, tint = Color.White, size = 20.dp)
+        LoveIcon(iconRes = iconRes, contentDescription = contentDescription, tint = Color.White, size = 18.dp)
     }
 }
 
@@ -660,57 +1067,114 @@ private fun CallControlCircle(
     }
 }
 
+/**
+ * Hardware-accelerated TextureView backed by WebRTC's EglRenderer.
+ * Unlike SurfaceViewRenderer (which uses a separate SurfaceFlinger overlay plane that ignores
+ * rounded outline clipping and goes black during PiP transitions), TextureView renders directly
+ * into HWUI so rounded corners, draggable In-App PiP, and Android System PiP composite cleanly.
+ */
 @Composable
-private fun WebRtcSurfaceView(
-    eglContext: org.webrtc.EglBase.Context,
+private fun WebRtcTextureVideoView(
+    rendererName: String,
+    eglContext: EglBase.Context,
     mirror: Boolean,
-    zOrderMediaOverlay: Boolean = false,
-    cornerRadius: Dp = 0.dp,
-    borderColorArgb: Int = 0,
-    onAttach: (SurfaceViewRenderer) -> Unit,
-    onDetach: () -> Unit,
+    onAttach: (VideoSink) -> Unit,
+    onDetach: (VideoSink, () -> Unit) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val density = LocalDensity.current
-    val radiusPx = with(density) { cornerRadius.toPx() }
-    val strokePx = with(density) { 1.5.dp.toPx().toInt().coerceAtLeast(1) }
-    var rendererRef by remember { mutableStateOf<SurfaceViewRenderer?>(null) }
-    DisposableEffect(Unit) {
+    val initialized = remember(rendererName, eglContext) { AtomicBoolean(false) }
+    val released = remember(rendererName, eglContext) { AtomicBoolean(false) }
+    val eglRenderer = remember(rendererName, eglContext) { EglRenderer(rendererName) }
+    var pendingSurface by remember(rendererName, eglContext) { mutableStateOf<Triple<SurfaceTexture, Int, Int>?>(null) }
+
+    DisposableEffect(eglRenderer) {
+        if (initialized.compareAndSet(false, true) && !released.get()) {
+            runCatching {
+                eglRenderer.init(eglContext, EglBase.CONFIG_PLAIN, GlRectDrawer())
+                eglRenderer.setMirror(mirror)
+                pendingSurface?.let { (st, w, h) ->
+                    eglRenderer.createEglSurface(st)
+                    if (w > 0 && h > 0) eglRenderer.setLayoutAspectRatio(w.toFloat() / h.toFloat())
+                }
+            }
+            onAttach(eglRenderer)
+        }
         onDispose {
-            onDetach()
-            runCatching { rendererRef?.release() }
-            rendererRef = null
+            pendingSurface = null
+            if (released.compareAndSet(false, true)) {
+                onDetach(eglRenderer) {
+                    if (initialized.get()) {
+                        runCatching { eglRenderer.release() }
+                    }
+                }
+            }
         }
     }
+
     AndroidView(
         factory = { ctx ->
-            SurfaceViewRenderer(ctx).apply {
-                init(eglContext, null)
-                setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
-                setMirror(mirror)
-                setZOrderMediaOverlay(zOrderMediaOverlay)
-                setEnableHardwareScaler(true)
-                if (radiusPx > 0f) {
-                    outlineProvider = object : ViewOutlineProvider() {
-                        override fun getOutline(view: View, outline: Outline) {
-                            outline.setRoundRect(0, 0, view.width, view.height, radiusPx)
+            TextureView(ctx).apply {
+                isOpaque = false
+                surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                    override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
+                        if (released.get()) return
+                        pendingSurface = Triple(surface, width, height)
+                        if (initialized.get()) {
+                            runCatching {
+                                eglRenderer.createEglSurface(surface)
+                                if (width > 0 && height > 0) {
+                                    eglRenderer.setLayoutAspectRatio(width.toFloat() / height.toFloat())
+                                }
+                            }
                         }
                     }
-                    clipToOutline = true
-                    if (borderColorArgb != 0) {
-                        foreground = GradientDrawable().apply {
-                            shape = GradientDrawable.RECTANGLE
-                            this.cornerRadius = radiusPx
-                            setColor(android.graphics.Color.TRANSPARENT)
-                            setStroke(strokePx, borderColorArgb)
+
+                    override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
+                        if (released.get()) return
+                        pendingSurface = Triple(surface, width, height)
+                        if (initialized.get() && width > 0 && height > 0) {
+                            runCatching { eglRenderer.setLayoutAspectRatio(width.toFloat() / height.toFloat()) }
+                        }
+                    }
+
+                    override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+                        pendingSurface = null
+                        if (initialized.get() && !released.get()) {
+                            val latch = CountDownLatch(1)
+                            runCatching {
+                                eglRenderer.releaseEglSurface { latch.countDown() }
+                                latch.await(300L, TimeUnit.MILLISECONDS)
+                            }
+                        }
+                        return true
+                    }
+
+                    override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
+                }
+                if (!released.get() && isAvailable && surfaceTexture != null) {
+                    val st = surfaceTexture!!
+                    pendingSurface = Triple(st, width, height)
+                    if (initialized.get()) {
+                        runCatching {
+                            eglRenderer.createEglSurface(st)
+                            if (width > 0 && height > 0) {
+                                eglRenderer.setLayoutAspectRatio(width.toFloat() / height.toFloat())
+                            }
                         }
                     }
                 }
-                rendererRef = this
-                onAttach(this)
             }
         },
-        update = { view -> view.setMirror(mirror) },
+        update = { view ->
+            if (initialized.get() && !released.get()) {
+                runCatching {
+                    eglRenderer.setMirror(mirror)
+                    if (view.width > 0 && view.height > 0) {
+                        eglRenderer.setLayoutAspectRatio(view.width.toFloat() / view.height.toFloat())
+                    }
+                }
+            }
+        },
         modifier = modifier,
     )
 }

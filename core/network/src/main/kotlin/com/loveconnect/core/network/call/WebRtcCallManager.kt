@@ -49,7 +49,7 @@ import org.webrtc.RtpTransceiver
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
 import org.webrtc.SurfaceTextureHelper
-import org.webrtc.SurfaceViewRenderer
+import org.webrtc.VideoSink
 import org.webrtc.VideoSource
 import org.webrtc.VideoTrack
 import java.util.UUID
@@ -98,8 +98,8 @@ class WebRtcCallManager(
     private var remoteVideoTrack: VideoTrack? = null
     private var videoCapturer: CameraVideoCapturer? = null
     private var surfaceTextureHelper: SurfaceTextureHelper? = null
-    private var localRenderer: SurfaceViewRenderer? = null
-    private var remoteRenderer: SurfaceViewRenderer? = null
+    private var localRenderer: VideoSink? = null
+    private var remoteRenderer: VideoSink? = null
 
     private var pendingIncomingSignal: SyncedCallSignalDto? = null
     private var iceCollectorJob: Job? = null
@@ -130,9 +130,9 @@ class WebRtcCallManager(
             .also { factory = it }
     }
 
-    fun attachLocalRenderer(renderer: SurfaceViewRenderer?) {
+    fun attachLocalRenderer(renderer: VideoSink?) {
         rtcScope.launch {
-            localRenderer?.let { prev -> runCatching { localVideoTrack?.removeSink(prev) } }
+            localRenderer?.let { prev -> if (prev !== renderer) runCatching { localVideoTrack?.removeSink(prev) } }
             localRenderer = renderer
             if (renderer != null) {
                 runCatching { localVideoTrack?.addSink(renderer) }
@@ -140,13 +140,35 @@ class WebRtcCallManager(
         }
     }
 
-    fun attachRemoteRenderer(renderer: SurfaceViewRenderer?) {
+    /** Identity-checked detach so an unmounting view NEVER clears a newly mounted PiP/expanded renderer! */
+    fun detachLocalRenderer(renderer: VideoSink, onDetached: (() -> Unit)? = null) {
         rtcScope.launch {
-            remoteRenderer?.let { prev -> runCatching { remoteVideoTrack?.removeSink(prev) } }
+            runCatching { localVideoTrack?.removeSink(renderer) }
+            if (localRenderer === renderer) {
+                localRenderer = null
+            }
+            onDetached?.invoke()
+        }
+    }
+
+    fun attachRemoteRenderer(renderer: VideoSink?) {
+        rtcScope.launch {
+            remoteRenderer?.let { prev -> if (prev !== renderer) runCatching { remoteVideoTrack?.removeSink(prev) } }
             remoteRenderer = renderer
             if (renderer != null) {
                 runCatching { remoteVideoTrack?.addSink(renderer) }
             }
+        }
+    }
+
+    /** Identity-checked detach so entering/exiting System PiP or In-App PiP NEVER goes black! */
+    fun detachRemoteRenderer(renderer: VideoSink, onDetached: (() -> Unit)? = null) {
+        rtcScope.launch {
+            runCatching { remoteVideoTrack?.removeSink(renderer) }
+            if (remoteRenderer === renderer) {
+                remoteRenderer = null
+            }
+            onDetached?.invoke()
         }
     }
 
