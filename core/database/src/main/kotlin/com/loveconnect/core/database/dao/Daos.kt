@@ -28,6 +28,9 @@ interface MessageDao {
     @Query("UPDATE messages SET reaction = :reaction WHERE id = :id")
     suspend fun setReaction(id: String, reaction: String?)
 
+    @Query("UPDATE messages SET bodyText = :bodyText, editedAtEpochMs = :editedAt WHERE id = :id")
+    suspend fun updateBodyText(id: String, bodyText: String, editedAt: Long)
+
     @Query("UPDATE messages SET viewedAtEpochMs = :viewedAt WHERE id = :id")
     suspend fun markViewed(id: String, viewedAt: Long)
 

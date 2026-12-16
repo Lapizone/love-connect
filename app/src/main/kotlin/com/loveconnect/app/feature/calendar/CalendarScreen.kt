@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -138,6 +139,7 @@ fun CalendarScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = LoveSpacing.Space200)
                 .padding(top = LoveSpacing.Space200, bottom = 104.dp),
@@ -232,9 +234,11 @@ fun CalendarScreen(
                                     val hasBirthday = eventSnapshots.any { CalendarRecurrenceEngine.isRecurringBirthday(it.category) && CalendarRecurrenceEngine.occursOnDate(it, date) }
                                     val hasEvent = hasBirthday || eventSnapshots.any { CalendarRecurrenceEngine.occursOnDate(it, date) } || iso in taskDates
                                     val isPeriod = showCycleOverlay && date in periodDates
-                                    val isFertile = showCycleOverlay && forecast != null &&
-                                        !date.isBefore(forecast.fertileWindowStart) &&
-                                        !date.isAfter(forecast.fertileWindowEnd)
+                                    val fertileStart = forecast?.fertileWindowStart
+                                    val fertileEnd = forecast?.fertileWindowEnd
+                                    val isFertile = showCycleOverlay && fertileStart != null && fertileEnd != null &&
+                                        !date.isBefore(fertileStart) &&
+                                        !date.isAfter(fertileEnd)
                                     val isMonthsaryDay = date.dayOfMonth == startDate.dayOfMonth
 
                                     Column(

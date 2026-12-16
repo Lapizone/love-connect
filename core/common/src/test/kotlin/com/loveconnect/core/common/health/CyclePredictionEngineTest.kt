@@ -52,4 +52,24 @@ class CyclePredictionEngineTest {
         assertEquals(true, forecast.averageCycleLength in 28..33)
         assertEquals(CyclePhase.MENSTRUAL, forecast.phase)
     }
+
+    @Test
+    fun `suppresses ovulation and fertile window when on birth control pills`() {
+        val starts = listOf(
+            LocalDate.of(2026, 10, 21),
+            LocalDate.of(2026, 11, 18),
+        )
+        val ovulationDayInNatural = LocalDate.of(2026, 12, 2)
+        val forecast = CyclePredictionEngine.forecast(
+            periodStartDates = starts,
+            today = ovulationDayInNatural,
+            suppressOvulation = true,
+        )!!
+        assertEquals(true, forecast.ovulationSuppressed)
+        assertEquals(CyclePhase.PILL_ACTIVE, forecast.phase)
+        assertNull(forecast.estimatedOvulationDate)
+        assertNull(forecast.fertileWindowStart)
+        assertNull(forecast.fertileWindowEnd)
+        assertEquals(LocalDate.of(2026, 12, 16), forecast.predictedNextPeriodStart)
+    }
 }

@@ -60,7 +60,8 @@ class LoveConnectMessagingService : FirebaseMessagingService() {
             runBlocking { withTimeoutOrNull(1_500L) { LovePreferencesRepository(applicationContext).profileFlow.first() } }
         }.getOrNull()
         val partnerName = profile?.partnerName?.ifBlank { "Your partner" } ?: "Your partner"
-        val discreet = profile?.discreetLockscreenNotifs ?: true
+        val partnerAvatarPath = profile?.partnerAvatarPath.orEmpty()
+        val discreet = profile?.discreetLockscreenNotifs ?: false
         val notifMgr = LoveNotificationManager(applicationContext)
 
         when (eventType) {
@@ -78,10 +79,25 @@ class LoveConnectMessagingService : FirebaseMessagingService() {
             RelayEventType.POKE.name -> {
                 val pattern = PokePattern.entries.firstOrNull { it.id == decryptedTag } ?: PokePattern.HEARTBEAT
                 HapticsEngine(this).playPoke(pattern)
-                notifMgr.notifyPoke(partnerName, pattern, "", discreet)
+                notifMgr.notifyPoke(
+                    partnerName = partnerName,
+                    pattern = pattern,
+                    whisper = "",
+                    discreet = discreet,
+                    customSoundUri = profile?.notificationSoundUri.orEmpty(),
+                    partnerAvatarPath = partnerAvatarPath,
+                )
             }
             RelayEventType.CHAT_MESSAGE.name -> {
-                notifMgr.notifyChatMessage(partnerName, "New encrypted message from $partnerName", discreet = true)
+                val preview = decryptedTag.takeIf { it.isNotBlank() && it != "chat" && !it.startsWith("msg_") }
+                    ?: "Sent you a message"
+                notifMgr.notifyChatMessage(
+                    partnerName = partnerName,
+                    preview = preview,
+                    discreet = discreet,
+                    customSoundUri = profile?.notificationSoundUri.orEmpty(),
+                    partnerAvatarPath = partnerAvatarPath,
+                )
             }
             RelayEventType.PILL_BACKUP_NUDGE.name -> {
                 notifMgr.notifyReminder(
@@ -89,28 +105,38 @@ class LoveConnectMessagingService : FirebaseMessagingService() {
                     body = "$partnerName's daily pill has not been logged yet",
                     route = "health",
                     discreet = discreet,
+                    partnerAvatarPath = partnerAvatarPath,
                 )
             }
             RelayEventType.ARRIVED_SAFELY.name -> {
-                notifMgr.notifyReminder(
+                notifMgr.notifyPartnerActivity(
                     title = "Arrived safely",
                     body = "$partnerName arrived safely at $decryptedTag",
                     route = "atlas",
                     discreet = discreet,
+                    customSoundUri = profile?.notificationSoundUri.orEmpty(),
+                    partnerAvatarPath = partnerAvatarPath,
                 )
             }
             RelayEventType.GAME_INVITE.name -> {
-                notifMgr.notifyReminder(
+                notifMgr.notifyPartnerActivity(
                     title = "Co-op invite",
                     body = "$partnerName opened a couple mini-game",
                     route = "games",
                     discreet = discreet,
+                    customSoundUri = profile?.notificationSoundUri.orEmpty(),
+                    partnerAvatarPath = partnerAvatarPath,
                 )
             }
             RelayEventType.INCOMING_CALL.name -> {
                 HapticsEngine(this).playPoke(PokePattern.HEARTBEAT)
                 val isVideo = decryptedTag.contains("VIDEO", ignoreCase = true)
-                notifMgr.notifyIncomingCall(partnerName, isVideo, discreet = discreet)
+                notifMgr.notifyIncomingCall(
+                    partnerName = partnerName,
+                    isVideo = isVideo,
+                    discreet = discreet,
+                    partnerAvatarPath = partnerAvatarPath,
+                )
             }
             RelayEventType.CALL_ENDED.name -> {
                 CallSignalBus.emitCallEnded(decryptedTag)

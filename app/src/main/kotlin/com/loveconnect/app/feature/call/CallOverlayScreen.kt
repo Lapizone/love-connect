@@ -5,6 +5,8 @@ import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.BitmapFactory
 import android.graphics.SurfaceTexture
+import android.os.Handler
+import android.os.Looper
 import android.view.TextureView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -50,6 +52,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -93,6 +96,7 @@ import kotlinx.coroutines.withContext
 import org.webrtc.EglBase
 import org.webrtc.EglRenderer
 import org.webrtc.GlRectDrawer
+import org.webrtc.VideoFrame
 import org.webrtc.VideoSink
 import java.io.File
 import java.util.concurrent.CountDownLatch
@@ -110,10 +114,16 @@ fun CallOverlayHost(
     val profile by repository.profileFlow.collectAsStateWithLifecycle(initialValue = com.loveconnect.core.database.prefs.CoupleProfilePrefs())
     val context = LocalContext.current
 
+    var pendingAutoAccept by remember { mutableStateOf(false) }
+
     val permLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { _ ->
         repository.callManager.onPermissionsUpdated()
+        if (pendingAutoAccept) {
+            pendingAutoAccept = false
+            repository.acceptIncomingCall()
+        }
     }
 
     // Ensure audio (and camera for video) permissions are requested cleanly on active call
@@ -149,11 +159,34 @@ fun CallOverlayHost(
 
     // Android System Picture-in-Picture mode: TextureView + identity-checked detach prevents black screens
     if (isInSystemPip) {
+        if (callState.status == CallStatus.ENDED) {
+            LaunchedEffect(Unit) { repository.callManager.dismissCallEnded() }
+            return
+        }
         SystemCallPipSurface(
             repository = repository,
             state = callState,
             partnerName = profile.partnerName,
             partnerAvatarBmp = partnerAvatarBmp,
+        )
+        return
+    }
+
+    if (callState.status == CallStatus.ENDED) {
+        LaunchedEffect(callState.endedSummary) {
+            delay(30_000L)
+            repository.callManager.dismissCallEnded()
+        }
+        CallEndedSummaryScreen(
+            state = callState,
+            partnerName = profile.partnerName,
+            partnerAvatarBmp = partnerAvatarBmp,
+            onCallBack = {
+                val type = callState.endedSummary?.callType ?: callState.callType
+                repository.callManager.dismissCallEnded()
+                repository.startCall(type)
+            },
+            onClose = { repository.callManager.dismissCallEnded() },
         )
         return
     }
@@ -189,6 +222,24 @@ fun CallOverlayHost(
         partnerName = profile.partnerName,
         partnerAvatarBmp = partnerAvatarBmp,
         onEnterSystemPip = onEnterSystemPip,
+        onAcceptWithPermissions = {
+            val needed = buildList {
+                if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                    add(Manifest.permission.RECORD_AUDIO)
+                }
+                if (callState.callType == CallType.VIDEO &&
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    add(Manifest.permission.CAMERA)
+                }
+            }
+            if (needed.isEmpty()) {
+                repository.acceptIncomingCall()
+            } else {
+                pendingAutoAccept = true
+                permLauncher.launch(needed.toTypedArray())
+            }
+        },
     )
 }
 
@@ -312,6 +363,7 @@ private fun FullScreenCallSurface(
     partnerName: String,
     partnerAvatarBmp: ImageBitmap?,
     onEnterSystemPip: () -> Unit,
+    onAcceptWithPermissions: () -> Unit,
 ) {
     val colors = LoveTheme.colors
     val scope = rememberCoroutineScope()
@@ -319,6 +371,7 @@ private fun FullScreenCallSurface(
     val isLandscape = config.orientation == Configuration.ORIENTATION_LANDSCAPE
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var heartbeatFlash by remember { mutableStateOf(false) }
+    var hasRemoteVideoFrame by remember(state.callId) { mutableStateOf(false) }
 
     LaunchedEffect(state.status, state.startedAtEpochMs) {
         while (state.status == CallStatus.CONNECTED) {
@@ -357,6 +410,7 @@ private fun FullScreenCallSurface(
                 mirror = false,
                 onAttach = { repository.callManager.attachRemoteRenderer(it) },
                 onDetach = { sink, onDone -> repository.callManager.detachRemoteRenderer(sink, onDone) },
+                onFirstFrameRendered = { hasRemoteVideoFrame = true },
                 modifier = Modifier.fillMaxSize(),
             )
         }
@@ -400,8 +454,8 @@ private fun FullScreenCallSurface(
             }
         }
 
-        // Center Partner Presence Emblem (for Voice calls, Ringing, or while Video connects)
-        if (state.callType == CallType.VOICE || state.status != CallStatus.CONNECTED) {
+        // Center Partner Presence Emblem (for Voice calls, Ringing, or while Video first frame arrives)
+        if (state.callType == CallType.VOICE || state.status != CallStatus.CONNECTED || !hasRemoteVideoFrame) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier.align(Alignment.Center),
@@ -541,7 +595,7 @@ private fun FullScreenCallSurface(
                         text = if (state.callType == CallType.VIDEO) "Accept video" else "Accept call",
                         leadingIcon = if (state.callType == CallType.VIDEO) LoveIcons.Video else LoveIcons.Phone,
                         variant = LoveButtonVariant.Primary,
-                        onClick = { repository.acceptIncomingCall() },
+                        onClick = onAcceptWithPermissions,
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -1067,6 +1121,99 @@ private fun CallControlCircle(
     }
 }
 
+@Composable
+private fun CallEndedSummaryScreen(
+    state: ActiveCallState,
+    partnerName: String,
+    partnerAvatarBmp: ImageBitmap?,
+    onCallBack: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val colors = LoveTheme.colors
+    val summary = state.endedSummary
+    val callType = summary?.callType ?: state.callType
+    val durationSec = summary?.durationSec ?: 0L
+    val subtitle = if (durationSec > 0L) {
+        "${summary?.reason ?: "Call ended"} · %02d:%02d".format(durationSec / 60, durationSec % 60)
+    } else {
+        summary?.reason ?: "Call ended"
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF0E0D0E))
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(LoveSpacing.Space300),
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.align(Alignment.Center),
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(124.dp)
+                    .clip(CircleShape)
+                    .background(colors.surfacePrimary)
+                    .border(2.5.dp, colors.actionPrimary, CircleShape),
+            ) {
+                if (partnerAvatarBmp != null) {
+                    Image(
+                        bitmap = partnerAvatarBmp,
+                        contentDescription = partnerName,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    Text(
+                        text = partnerName.take(1).uppercase(),
+                        style = LoveTheme.type.heading2,
+                        color = colors.textPrimary,
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(LoveSpacing.Space200))
+            Text(
+                text = partnerName,
+                style = LoveTheme.type.heading4,
+                color = Color.White,
+            )
+            Spacer(modifier = Modifier.height(LoveSpacing.Space50))
+            Text(
+                text = subtitle,
+                style = LoveTheme.type.monoBody,
+                color = Color(0xFFD0C7CA),
+            )
+        }
+
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .widthIn(max = 460.dp)
+                .fillMaxWidth()
+                .padding(bottom = LoveSpacing.Space200),
+        ) {
+            LoveButton(
+                text = "Close",
+                leadingIcon = LoveIcons.Close,
+                variant = LoveButtonVariant.Secondary,
+                onClick = onClose,
+                modifier = Modifier.weight(1f),
+            )
+            LoveButton(
+                text = "Call back",
+                leadingIcon = if (callType == CallType.VIDEO) LoveIcons.Video else LoveIcons.Phone,
+                variant = LoveButtonVariant.Primary,
+                onClick = onCallBack,
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
 /**
  * Hardware-accelerated TextureView backed by WebRTC's EglRenderer.
  * Unlike SurfaceViewRenderer (which uses a separate SurfaceFlinger overlay plane that ignores
@@ -1080,11 +1227,23 @@ private fun WebRtcTextureVideoView(
     mirror: Boolean,
     onAttach: (VideoSink) -> Unit,
     onDetach: (VideoSink, () -> Unit) -> Unit,
+    onFirstFrameRendered: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val initialized = remember(rendererName, eglContext) { AtomicBoolean(false) }
     val released = remember(rendererName, eglContext) { AtomicBoolean(false) }
+    val firstFrameSeen = remember(rendererName, eglContext) { AtomicBoolean(false) }
+    val latestOnFirstFrame by rememberUpdatedState(onFirstFrameRendered)
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val eglRenderer = remember(rendererName, eglContext) { EglRenderer(rendererName) }
+    val frameSink = remember(eglRenderer) {
+        VideoSink { frame: VideoFrame ->
+            if (firstFrameSeen.compareAndSet(false, true)) {
+                mainHandler.post { latestOnFirstFrame() }
+            }
+            eglRenderer.onFrame(frame)
+        }
+    }
     var pendingSurface by remember(rendererName, eglContext) { mutableStateOf<Triple<SurfaceTexture, Int, Int>?>(null) }
 
     DisposableEffect(eglRenderer) {
@@ -1097,12 +1256,12 @@ private fun WebRtcTextureVideoView(
                     if (w > 0 && h > 0) eglRenderer.setLayoutAspectRatio(w.toFloat() / h.toFloat())
                 }
             }
-            onAttach(eglRenderer)
+            onAttach(frameSink)
         }
         onDispose {
             pendingSurface = null
             if (released.compareAndSet(false, true)) {
-                onDetach(eglRenderer) {
+                onDetach(frameSink) {
                     if (initialized.get()) {
                         runCatching { eglRenderer.release() }
                     }
@@ -1114,7 +1273,7 @@ private fun WebRtcTextureVideoView(
     AndroidView(
         factory = { ctx ->
             TextureView(ctx).apply {
-                isOpaque = false
+                isOpaque = true
                 surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                     override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
                         if (released.get()) return

@@ -80,6 +80,25 @@
             </intent-filter>
         </service>
 
+        <!-- Inline Reply BroadcastReceiver for Rich Chat Notifications -->
+        <receiver
+            android:name=".push.ChatReplyReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.loveconnect.app.ACTION_INLINE_REPLY" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Full-Screen Lockscreen Pill Alarm Activity (Dismiss / Snooze / Mark Taken) -->
+        <activity
+            android:name=".feature.health.PillAlarmActivity"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:excludeFromRecents="true"
+            android:theme="@style/Theme.LoveConnect" />
+
         <!-- Pill Reminder Exact Alarm Receiver -->
         <receiver
             android:name=".feature.health.PillAlarmReceiver"

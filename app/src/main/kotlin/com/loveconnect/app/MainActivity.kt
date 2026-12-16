@@ -162,7 +162,12 @@ class MainActivity : FragmentActivity() {
                         LocationTrackingService.hasForegroundLocationPermission(this@MainActivity)
                     ) {
                         val i = Intent(this@MainActivity, LocationTrackingService::class.java).apply {
-                            action = LocationTrackingService.ACTION_START_AMBIENT
+                            if (p.preciseTrackingEnabled) {
+                                action = LocationTrackingService.ACTION_SET_PRECISE_MODE
+                                putExtra(LocationTrackingService.EXTRA_PRECISE_ENABLED, true)
+                            } else {
+                                action = LocationTrackingService.ACTION_START_AMBIENT
+                            }
                         }
                         runCatching { ContextCompat.startForegroundService(this@MainActivity, i) }
                     }

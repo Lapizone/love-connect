@@ -40,7 +40,7 @@ import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
         SavedQuoteEntity::class,
         PokeHistoryEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 abstract class LoveConnectDatabase : RoomDatabase() {
@@ -63,6 +63,12 @@ abstract class LoveConnectDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE messages ADD COLUMN editedAtEpochMs INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun build(context: Context, passphraseBytes: ByteArray): LoveConnectDatabase {
             System.loadLibrary("sqlcipher")
             val factory = SupportOpenHelperFactory(passphraseBytes)
@@ -72,7 +78,7 @@ abstract class LoveConnectDatabase : RoomDatabase() {
                 DB_NAME,
             )
                 .openHelperFactory(factory)
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .fallbackToDestructiveMigration(dropAllTables = true)
                 .build()
         }

@@ -50,6 +50,7 @@ data class SyncedMessageDto(
     val isBumped: Boolean = false,
     val reaction: String? = null,
     val createdAtEpochMs: Long,
+    val editedAtEpochMs: Long = 0L,
 )
 
 data class PartnerPresenceState(

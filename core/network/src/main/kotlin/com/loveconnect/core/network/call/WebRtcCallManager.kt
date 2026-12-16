@@ -12,6 +12,7 @@ import androidx.core.content.ContextCompat
 import com.loveconnect.core.common.model.ActiveCallState
 import com.loveconnect.core.common.model.CallStatus
 import com.loveconnect.core.common.model.CallType
+import com.loveconnect.core.common.model.EndedCallSummary
 import com.loveconnect.core.network.push.CloudflarePushRelayClient
 import com.loveconnect.core.network.push.IceServerConfig
 import com.loveconnect.core.network.sync.FirebaseCoupleSyncEngine
@@ -33,6 +34,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.webrtc.AudioSource
 import org.webrtc.AudioTrack
+import org.webrtc.Camera1Enumerator
 import org.webrtc.Camera2Enumerator
 import org.webrtc.CameraVideoCapturer
 import org.webrtc.DataChannel
@@ -124,7 +126,7 @@ class WebRtcCallManager(
         PeerConnectionFactory.initialize(initOpts)
         val eglCtx = sharedEglContext()
         return PeerConnectionFactory.builder()
-            .setVideoEncoderFactory(DefaultVideoEncoderFactory(eglCtx, true, true))
+            .setVideoEncoderFactory(DefaultVideoEncoderFactory(eglCtx, true, false))
             .setVideoDecoderFactory(DefaultVideoDecoderFactory(eglCtx))
             .createPeerConnectionFactory()
             .also { factory = it }
@@ -206,7 +208,8 @@ class WebRtcCallManager(
         onNotifyPartnerPush: suspend (callId: String, callType: CallType) -> Unit,
     ) {
         rtcScope.launch {
-            if (_callState.value.status != CallStatus.IDLE) return@launch
+            val currentStatus = _callState.value.status
+            if (currentStatus != CallStatus.IDLE && currentStatus != CallStatus.ENDED) return@launch
             val gen = generationCounter.incrementAndGet()
             activeGeneration = gen
             val callId = "call_" + UUID.randomUUID().toString().replace("-", "").take(12)
@@ -375,7 +378,10 @@ class WebRtcCallManager(
                 return@launch
             }
 
-            if (signal.status == "RINGING" && current.status == CallStatus.IDLE && signal.callId !in endedCallIds) {
+            if (signal.status == "RINGING" &&
+                (current.status == CallStatus.IDLE || current.status == CallStatus.ENDED) &&
+                signal.callId !in endedCallIds
+            ) {
                 pendingIncomingSignal = signal
                 val type = runCatching { CallType.valueOf(signal.callType) }.getOrDefault(CallType.VOICE)
                 _callState.value = ActiveCallState(
@@ -569,6 +575,14 @@ class WebRtcCallManager(
         _callState.update { it.copy(isMinimizedPip = minimized) }
     }
 
+    fun dismissCallEnded() {
+        rtcScope.launch {
+            if (_callState.value.status == CallStatus.ENDED) {
+                _callState.value = ActiveCallState()
+            }
+        }
+    }
+
     private suspend fun fetchIceList(workerBaseUrl: String, coupleId: String): List<PeerConnection.IceServer> {
         val token = syncEngine.getFirebaseIdToken().orEmpty()
         val configs: List<IceServerConfig> = pushRelay.fetchIceServers(workerBaseUrl, token, coupleId)
@@ -612,6 +626,7 @@ class WebRtcCallManager(
                 if (track is VideoTrack) {
                     rtcScope.launch {
                         if (activeGeneration != gen) return@launch
+                        track.setEnabled(true)
                         remoteVideoTrack = track
                         remoteRenderer?.let { runCatching { track.addSink(it) } }
                     }
@@ -626,6 +641,7 @@ class WebRtcCallManager(
                         PeerConnection.IceConnectionState.COMPLETED -> {
                             disconnectWatchdogJob?.cancel()
                             disconnectWatchdogJob = null
+                            ensureRemoteVideoAttachedLocked()
                             _callState.update {
                                 it.copy(
                                     status = CallStatus.CONNECTED,
@@ -660,6 +676,7 @@ class WebRtcCallManager(
                         PeerConnection.PeerConnectionState.CONNECTED -> {
                             disconnectWatchdogJob?.cancel()
                             disconnectWatchdogJob = null
+                            ensureRemoteVideoAttachedLocked()
                             _callState.update {
                                 it.copy(
                                     status = CallStatus.CONNECTED,
@@ -685,7 +702,19 @@ class WebRtcCallManager(
             override fun onRemoveStream(s: MediaStream?) = Unit
             override fun onDataChannel(d: DataChannel?) = Unit
             override fun onRenegotiationNeeded() = Unit
-            override fun onAddTrack(r: RtpReceiver?, s: Array<out MediaStream>?) = Unit
+            override fun onAddTrack(r: RtpReceiver?, s: Array<out MediaStream>?) {
+                val track = r?.track()
+                if (track is VideoTrack) {
+                    rtcScope.launch {
+                        if (activeGeneration != gen) return@launch
+                        track.setEnabled(true)
+                        if (remoteVideoTrack !== track) {
+                            remoteVideoTrack = track
+                            remoteRenderer?.let { runCatching { track.addSink(it) } }
+                        }
+                    }
+                }
+            }
         }
 
         val pc = f.createPeerConnection(rtcConfig, observer) ?: return null
@@ -711,29 +740,67 @@ class WebRtcCallManager(
         }
     }
 
-    private fun attachLocalVideoTrack(f: PeerConnectionFactory, pc: PeerConnection, enabled: Boolean) {
-        runCatching {
-            val enumerator = Camera2Enumerator(context)
-            val device = enumerator.deviceNames.firstOrNull { enumerator.isFrontFacing(it) }
-                ?: enumerator.deviceNames.firstOrNull()
-            if (device != null) {
-                val capturer = enumerator.createCapturer(device, null)
-                if (capturer != null) {
-                    val helper = SurfaceTextureHelper.create("LC_CaptureThread", sharedEglContext())
-                    val vSrc = f.createVideoSource(capturer.isScreencast)
-                    capturer.initialize(helper, context.applicationContext, vSrc.capturerObserver)
-                    capturer.startCapture(720, 1280, 24)
-                    val vTrack = f.createVideoTrack("LC_VIDEO", vSrc)
-                    vTrack.setEnabled(enabled)
-                    videoCapturer = capturer
-                    surfaceTextureHelper = helper
-                    videoSource = vSrc
-                    localVideoTrack = vTrack
-                    localRenderer?.let { runCatching { vTrack.addSink(it) } }
-                    pc.addTrack(vTrack, listOf("LC_STREAM"))
-                }
+    private fun ensureRemoteVideoAttachedLocked() {
+        val pc = peerConnection ?: return
+        if (remoteVideoTrack == null) {
+            val found = pc.receivers.firstNotNullOfOrNull { it.track() as? VideoTrack }
+            if (found != null) {
+                found.setEnabled(true)
+                remoteVideoTrack = found
             }
         }
+        val track = remoteVideoTrack ?: return
+        track.setEnabled(true)
+        remoteRenderer?.let { sink ->
+            runCatching {
+                track.removeSink(sink)
+                track.addSink(sink)
+            }
+        }
+    }
+
+    private fun attachLocalVideoTrack(f: PeerConnectionFactory, pc: PeerConnection, enabled: Boolean) {
+        val capturer = createCameraCapturer() ?: return
+        var helper: SurfaceTextureHelper? = null
+        var vSrc: VideoSource? = null
+        runCatching {
+            val h = SurfaceTextureHelper.create("LC_CaptureThread", sharedEglContext())
+            helper = h
+            val vs = f.createVideoSource(capturer.isScreencast)
+            vSrc = vs
+            vs.adaptOutputFormat(640, 480, 480, 640, 24)
+            capturer.initialize(h, context.applicationContext, vs.capturerObserver)
+            runCatching { capturer.startCapture(640, 480, 24) }.onFailure {
+                capturer.startCapture(480, 640, 15)
+            }
+            val vTrack = f.createVideoTrack("LC_VIDEO", vs)
+            vTrack.setEnabled(enabled)
+            videoCapturer = capturer
+            surfaceTextureHelper = h
+            videoSource = vs
+            localVideoTrack = vTrack
+            localRenderer?.let { runCatching { vTrack.addSink(it) } }
+            pc.addTrack(vTrack, listOf("LC_STREAM"))
+        }.onFailure {
+            runCatching { capturer.stopCapture() }
+            runCatching { capturer.dispose() }
+            runCatching { vSrc?.dispose() }
+            runCatching { helper?.dispose() }
+            _callState.update { st -> st.copy(statusNote = "Camera unavailable") }
+        }
+    }
+
+    private fun createCameraCapturer(): CameraVideoCapturer? {
+        if (Camera2Enumerator.isSupported(context)) {
+            val cam2 = Camera2Enumerator(context)
+            val dev2 = cam2.deviceNames.firstOrNull { cam2.isFrontFacing(it) } ?: cam2.deviceNames.firstOrNull()
+            if (dev2 != null) {
+                runCatching { cam2.createCapturer(dev2, null) }.getOrNull()?.let { return it }
+            }
+        }
+        val cam1 = Camera1Enumerator(true)
+        val dev1 = cam1.deviceNames.firstOrNull { cam1.isFrontFacing(it) } ?: cam1.deviceNames.firstOrNull()
+        return if (dev1 != null) runCatching { cam1.createCapturer(dev1, null) }.getOrNull() else null
     }
 
     private fun collectRemoteIce(gen: Long, callId: String, partnerUid: String) {
@@ -871,9 +938,32 @@ class WebRtcCallManager(
                 audioFocusRequest = null
             }
         }
-        _callState.value = ActiveCallState()
-        if (prevState.status != CallStatus.IDLE) {
+        val wasActiveCall = prevState.status != CallStatus.IDLE && prevState.status != CallStatus.ENDED
+        if (wasActiveCall) {
+            val durationSec = if (prevState.startedAtEpochMs > 0L) {
+                ((System.currentTimeMillis() - prevState.startedAtEpochMs) / 1000L).coerceAtLeast(0L)
+            } else {
+                0L
+            }
+            val reason = when {
+                prevState.status == CallStatus.RINGING_INCOMING -> "Missed call"
+                prevState.startedAtEpochMs == 0L -> "No answer"
+                else -> "Call ended"
+            }
+            _callState.value = ActiveCallState(
+                callType = prevState.callType,
+                status = CallStatus.ENDED,
+                endedSummary = EndedCallSummary(
+                    callId = prevState.callId,
+                    callType = prevState.callType,
+                    isOutgoing = prevState.isOutgoing,
+                    durationSec = durationSec,
+                    reason = reason,
+                ),
+            )
             _endedCallEvents.tryEmit(prevState.callId)
+        } else {
+            _callState.value = ActiveCallState()
         }
     }
 

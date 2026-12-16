@@ -17,6 +17,7 @@ data class MessageEntity(
     val reaction: String? = null,
     val isSynced: Boolean = false,
     val createdAtEpochMs: Long,
+    val editedAtEpochMs: Long = 0L,
 )
 
 @Entity(tableName = "vault_items")

@@ -19,6 +19,10 @@ enum class CyclePhase(val displayName: String, val partnerCareHint: String) {
         displayName = "Fertile window",
         partnerCareHint = "Peak energy window. Review protection preferences if needed.",
     ),
+    PILL_ACTIVE(
+        displayName = "Hormonal balance",
+        partnerCareHint = "Birth control pills suppress ovulation. Stay hydrated and keep the daily pill streak steady.",
+    ),
     LUTEAL(
         displayName = "Luteal phase",
         partnerCareHint = "Energy may dip before the next cycle. Extra patience and favorite snacks help.",
@@ -39,9 +43,10 @@ data class CycleForecast(
     val averagePeriodLength: Int,
     val cycleVariabilityDays: Double,
     val predictedNextPeriodStart: LocalDate,
-    val estimatedOvulationDate: LocalDate,
-    val fertileWindowStart: LocalDate,
-    val fertileWindowEnd: LocalDate,
+    val estimatedOvulationDate: LocalDate?,
+    val fertileWindowStart: LocalDate?,
+    val fertileWindowEnd: LocalDate?,
+    val ovulationSuppressed: Boolean = false,
     val confidence: ForecastConfidence,
     val daysUntilNextPeriod: Long,
     val disclaimer: String = "Informational tracking only. Not a medical or contraceptive guarantee.",
@@ -66,6 +71,7 @@ object CyclePredictionEngine {
         today: LocalDate,
         loggedPeriodLengths: List<Int> = emptyList(),
         fallbackCycleLength: Int = DEFAULT_CYCLE_DAYS,
+        suppressOvulation: Boolean = false,
     ): CycleForecast? {
         val sortedStarts = periodStartDates.distinct().sorted()
         if (sortedStarts.isEmpty()) return null
@@ -106,6 +112,7 @@ object CyclePredictionEngine {
         val cycleDay = (ChronoUnit.DAYS.between(lastStart, today).toInt() + 1).coerceAtLeast(1)
         val phase = when {
             cycleDay <= avgPeriodLen -> CyclePhase.MENSTRUAL
+            suppressOvulation -> CyclePhase.PILL_ACTIVE
             !today.isBefore(fertileStart) && !today.isAfter(fertileEnd) -> CyclePhase.OVULATORY
             today.isBefore(fertileStart) -> CyclePhase.FOLLICULAR
             else -> CyclePhase.LUTEAL
@@ -125,9 +132,10 @@ object CyclePredictionEngine {
             averagePeriodLength = avgPeriodLen,
             cycleVariabilityDays = (variability * 10.0).roundToInt() / 10.0,
             predictedNextPeriodStart = predictedNextStart,
-            estimatedOvulationDate = ovulationDate,
-            fertileWindowStart = fertileStart,
-            fertileWindowEnd = fertileEnd,
+            estimatedOvulationDate = if (suppressOvulation) null else ovulationDate,
+            fertileWindowStart = if (suppressOvulation) null else fertileStart,
+            fertileWindowEnd = if (suppressOvulation) null else fertileEnd,
+            ovulationSuppressed = suppressOvulation,
             confidence = confidence,
             daysUntilNextPeriod = ChronoUnit.DAYS.between(today, predictedNextStart),
         )

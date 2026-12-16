@@ -11,15 +11,35 @@ import android.media.AudioAttributes
 import android.media.RingtoneManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
+import com.loveconnect.app.data.LoveRepository
 import com.loveconnect.core.network.push.LoveNotificationManager
+import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import java.time.LocalDate
 import java.util.Calendar
+import javax.inject.Inject
 
+@AndroidEntryPoint
 class PillAlarmReceiver : BroadcastReceiver() {
+
+    @Inject
+    lateinit var repository: LoveRepository
     override fun onReceive(context: Context, intent: Intent) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
         when (intent.action) {
+            ACTION_MARK_TAKEN -> {
+                manager.cancel(NOTIF_ID)
+                val pending = goAsync()
+                CoroutineScope(Dispatchers.IO).launch {
+                    runCatching { repository.togglePillIntake(LocalDate.now().toString(), true) }
+                    pending.finish()
+                }
+                return
+            }
             ACTION_SNOOZE -> {
                 manager.cancel(NOTIF_ID)
                 val snoozeMin = intent.getIntExtra(EXTRA_SNOOZE_MIN, prefs.getInt(KEY_SNOOZE_MIN, 15)).coerceIn(5, 60)
@@ -73,6 +93,30 @@ class PillAlarmReceiver : BroadcastReceiver() {
             PendingIntent.getActivity(context, 6202, it, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         }
 
+        val alarmActivityIntent = Intent(context, PillAlarmActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(EXTRA_PILL_NAME, pillTitle)
+            putExtra(EXTRA_URGENT, urgent)
+            putExtra(EXTRA_SNOOZE_MIN, snoozeMin)
+            putExtra(EXTRA_DISCREET, discreet)
+        }
+        val alarmActivityPi = PendingIntent.getActivity(
+            context,
+            6205,
+            alarmActivityIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val markTakenIntent = Intent(context, PillAlarmReceiver::class.java).apply {
+            action = ACTION_MARK_TAKEN
+        }
+        val markTakenPi = PendingIntent.getBroadcast(
+            context,
+            6206,
+            markTakenIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
         val snoozeIntent = Intent(context, PillAlarmReceiver::class.java).apply {
             action = ACTION_SNOOZE
             putExtra(EXTRA_PILL_NAME, pillTitle)
@@ -114,14 +158,15 @@ class PillAlarmReceiver : BroadcastReceiver() {
             .setCategory(if (urgent) NotificationCompat.CATEGORY_ALARM else NotificationCompat.CATEGORY_REMINDER)
             .setVisibility(if (discreet) NotificationCompat.VISIBILITY_PRIVATE else NotificationCompat.VISIBILITY_PUBLIC)
             .setAutoCancel(true)
+            .addAction(0, "Mark taken", markTakenPi)
             .addAction(0, "Snooze ${snoozeMin}m", snoozePi)
             .addAction(0, "Dismiss", dismissPi)
 
         if (openPi != null) {
             builder.setContentIntent(openPi)
-            if (urgent && (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE || manager.canUseFullScreenIntent())) {
-                builder.setFullScreenIntent(openPi, true)
-            }
+        }
+        if (urgent && (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE || manager.canUseFullScreenIntent())) {
+            builder.setFullScreenIntent(alarmActivityPi, true)
         }
         manager.notify(NOTIF_ID, builder.build())
 
@@ -143,7 +188,7 @@ class PillAlarmReceiver : BroadcastReceiver() {
     }
 
     companion object {
-        private const val NOTIF_ID = 6201
+        const val NOTIF_ID = 6201
         private const val PREFS_NAME = "lc_pill_alarm_schedule"
         private const val KEY_ENABLED = "enabled"
         private const val KEY_HOUR = "hour"
@@ -152,15 +197,22 @@ class PillAlarmReceiver : BroadcastReceiver() {
         private const val KEY_URGENT = "urgent"
         private const val KEY_SNOOZE_MIN = "snooze_min"
         private const val KEY_DISCREET = "discreet"
-        private const val EXTRA_PILL_NAME = "pill_name"
+        const val EXTRA_PILL_NAME = "pill_name"
         private const val EXTRA_HOUR = "pill_hour"
         private const val EXTRA_MINUTE = "pill_minute"
-        private const val EXTRA_URGENT = "pill_urgent"
-        private const val EXTRA_SNOOZE_MIN = "pill_snooze_min"
-        private const val EXTRA_DISCREET = "pill_discreet"
+        const val EXTRA_URGENT = "pill_urgent"
+        const val EXTRA_SNOOZE_MIN = "pill_snooze_min"
+        const val EXTRA_DISCREET = "pill_discreet"
         private const val EXTRA_IS_SNOOZE = "pill_is_snooze"
-        private const val ACTION_SNOOZE = "com.loveconnect.app.PILL_SNOOZE"
-        private const val ACTION_DISMISS = "com.loveconnect.app.PILL_DISMISS"
+        const val ACTION_MARK_TAKEN = "com.loveconnect.app.PILL_MARK_TAKEN"
+        const val ACTION_SNOOZE = "com.loveconnect.app.PILL_SNOOZE"
+        const val ACTION_DISMISS = "com.loveconnect.app.PILL_DISMISS"
+
+        fun cancelActiveAlarmNotification(context: Context) {
+            runCatching {
+                context.getSystemService(NotificationManager::class.java)?.cancel(NOTIF_ID)
+            }
+        }
 
         fun scheduleDailyReminder(
             context: Context,

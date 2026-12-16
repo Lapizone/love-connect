@@ -21,9 +21,12 @@ import android.view.MotionEvent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -37,6 +40,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
@@ -44,6 +48,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -86,6 +91,7 @@ import com.loveconnect.core.designsystem.components.LoveButtonVariant
 import com.loveconnect.core.designsystem.components.LoveCard
 import com.loveconnect.core.designsystem.components.LoveDatePickerField
 import com.loveconnect.core.designsystem.components.LoveIcon
+import com.loveconnect.core.designsystem.components.LoveSegmentedControl
 import com.loveconnect.core.designsystem.components.LoveStatusPill
 import com.loveconnect.core.designsystem.icons.LoveIcons
 import com.loveconnect.core.designsystem.theme.LoveTheme
@@ -147,6 +153,48 @@ fun AtlasScreen(repository: LoveRepository) {
     var recenterTrigger by remember { mutableIntStateOf(0) }
     var focusTarget by remember { mutableStateOf<Pair<Double, Double>?>(null) }
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var placesStatusFilter by remember { mutableIntStateOf(0) } // 0 = All, 1 = Visited, 2 = Wishlist
+    var placesCategoryFilter by remember { mutableStateOf("All") }
+
+    // Smooth car-style coordinate interpolation for partner pin on MapLibre
+    val smoothPartnerLat = remember { Animatable(partnerLoc.latitude.toFloat()) }
+    val smoothPartnerLng = remember { Animatable(partnerLoc.longitude.toFloat()) }
+    LaunchedEffect(partnerLoc.latitude, partnerLoc.longitude) {
+        val targetLat = partnerLoc.latitude.toFloat()
+        val targetLng = partnerLoc.longitude.toFloat()
+        if (partnerLoc.latitude == 0.0 && partnerLoc.longitude == 0.0) {
+            smoothPartnerLat.snapTo(0f)
+            smoothPartnerLng.snapTo(0f)
+            return@LaunchedEffect
+        }
+        val curLat = smoothPartnerLat.value.toDouble()
+        val curLng = smoothPartnerLng.value.toDouble()
+        val distMeters = if (curLat == 0.0 && curLng == 0.0) Double.MAX_VALUE else {
+            GeofenceEvaluator.distanceMeters(curLat, curLng, partnerLoc.latitude, partnerLoc.longitude)
+        }
+        if (distMeters > 5_000.0) {
+            smoothPartnerLat.snapTo(targetLat)
+            smoothPartnerLng.snapTo(targetLng)
+        } else if (distMeters > 0.5) {
+            launch { smoothPartnerLat.animateTo(targetLat, tween(850, easing = LinearOutSlowInEasing)) }
+            launch { smoothPartnerLng.animateTo(targetLng, tween(850, easing = LinearOutSlowInEasing)) }
+        }
+    }
+    val displayPartnerLat = smoothPartnerLat.value.toDouble()
+    val displayPartnerLng = smoothPartnerLng.value.toDouble()
+
+    val solidFieldColors = OutlinedTextFieldDefaults.colors(
+        focusedContainerColor = colors.surfaceSecondary,
+        unfocusedContainerColor = colors.surfaceSecondary,
+        focusedBorderColor = colors.borderAction,
+        unfocusedBorderColor = colors.borderPrimary,
+        focusedTextColor = colors.textPrimary,
+        unfocusedTextColor = colors.textPrimary,
+        focusedLabelColor = colors.textAccent,
+        unfocusedLabelColor = colors.textSecondary,
+        focusedPlaceholderColor = colors.textTertiary,
+        unfocusedPlaceholderColor = colors.textTertiary,
+    )
 
     val isPaused = profile.locationMode == LocationMode.PAUSED_SURPRISE &&
         (profile.pauseResumeAtEpochMs == 0L || GpsPausePolicy.isPauseActive(profile.pauseResumeAtEpochMs, nowMs))
@@ -259,6 +307,7 @@ fun AtlasScreen(repository: LoveRepository) {
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
+                .imePadding()
                 .verticalScroll(rememberScrollState(), enabled = !isTouchingMap && !isMapFocused)
                 .padding(horizontal = LoveSpacing.Space200)
                 .padding(top = LoveSpacing.Space200, bottom = 112.dp),
@@ -389,8 +438,8 @@ fun AtlasScreen(repository: LoveRepository) {
                 myName = profile.myName,
                 myAvatarPath = profile.myAvatarPath,
                 myFreshness = myFreshness,
-                partnerLat = partnerLoc.latitude,
-                partnerLng = partnerLoc.longitude,
+                partnerLat = displayPartnerLat,
+                partnerLng = displayPartnerLng,
                 partnerName = profile.partnerName,
                 partnerAvatarPath = profile.partnerAvatarPath,
                 partnerFreshness = partnerFreshness,
@@ -555,7 +604,26 @@ fun AtlasScreen(repository: LoveRepository) {
                         )
                     }
 
-                    Spacer(modifier = Modifier.height(LoveSpacing.Space100))
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        text = "GPS tracking mode",
+                        style = LoveTheme.type.caption5,
+                        color = colors.textSecondary,
+                    )
+                    Spacer(modifier = Modifier.height(LoveSpacing.Space50))
+                    LoveSegmentedControl(
+                        options = listOf(
+                            Triple(false, "Normal · Accurate", null),
+                            Triple(true, "Precise · Smooth Live", null),
+                        ),
+                        selected = profile.preciseTrackingEnabled,
+                        onSelect = { enabled ->
+                            scope.launch { repository.setPreciseTrackingEnabled(enabled) }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    Spacer(modifier = Modifier.height(12.dp))
                     Text(
                         text = "Pause timer (auto-resumes · default ${GpsPausePreset.fromMinutes(profile.defaultPauseMinutes).label})",
                         style = LoveTheme.type.caption5,
@@ -625,6 +693,7 @@ fun AtlasScreen(repository: LoveRepository) {
                             onValueChange = { newFenceName = it },
                             placeholder = { Text("Place name (e.g. Home, Work)") },
                             singleLine = true,
+                            colors = solidFieldColors,
                             shape = RoundedCornerShape(LoveRadius.R16),
                             modifier = Modifier.weight(1f),
                         )
@@ -708,6 +777,7 @@ fun AtlasScreen(repository: LoveRepository) {
                             onValueChange = { placeName = it },
                             label = { Text("Place name") },
                             singleLine = true,
+                            colors = solidFieldColors,
                             shape = RoundedCornerShape(LoveRadius.R16),
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -718,6 +788,7 @@ fun AtlasScreen(repository: LoveRepository) {
                                 onValueChange = { placeCity = it },
                                 label = { Text("City") },
                                 singleLine = true,
+                                colors = solidFieldColors,
                                 shape = RoundedCornerShape(LoveRadius.R16),
                                 modifier = Modifier.weight(1f),
                             )
@@ -726,6 +797,7 @@ fun AtlasScreen(repository: LoveRepository) {
                                 onValueChange = { placeCountry = it },
                                 label = { Text("Country") },
                                 singleLine = true,
+                                colors = solidFieldColors,
                                 shape = RoundedCornerShape(LoveRadius.R16),
                                 modifier = Modifier.weight(1f),
                             )
@@ -741,6 +813,7 @@ fun AtlasScreen(repository: LoveRepository) {
                             value = placeNote,
                             onValueChange = { placeNote = it },
                             label = { Text("Favorite memory there") },
+                            colors = solidFieldColors,
                             shape = RoundedCornerShape(LoveRadius.R16),
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -787,8 +860,75 @@ fun AtlasScreen(repository: LoveRepository) {
                     }
                 }
 
+                // Places Status + Category Filter
+                val categories = remember(places) {
+                    listOf("All") + places.map { it.category.ifBlank { "Date" } }.distinct().sorted()
+                }
+                val filteredPlaces = remember(places, placesStatusFilter, placesCategoryFilter, searchQuery) {
+                    val q = searchQuery.trim().lowercase()
+                    places.filter { p ->
+                        val statusOk = when (placesStatusFilter) {
+                            1 -> !p.isWishlist
+                            2 -> p.isWishlist
+                            else -> true
+                        }
+                        val catOk = placesCategoryFilter == "All" || p.category.equals(placesCategoryFilter, ignoreCase = true)
+                        val queryOk = q.isBlank() ||
+                            p.name.lowercase().contains(q) ||
+                            p.city.lowercase().contains(q) ||
+                            p.country.lowercase().contains(q)
+                        statusOk && catOk && queryOk
+                    }
+                }
+
+                LoveSegmentedControl(
+                    options = listOf(
+                        Triple(0, "All (${places.size})", null),
+                        Triple(1, "Visited (${visitedPlaces.size})", null),
+                        Triple(2, "Wishlist (${wishlistPlaces.size})", null),
+                    ),
+                    selected = placesStatusFilter,
+                    onSelect = { placesStatusFilter = it },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(LoveSpacing.Space75),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                ) {
+                    categories.forEach { cat ->
+                        val selected = placesCategoryFilter == cat
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(LoveRadius.Full))
+                                .background(if (selected) colors.surfaceAccentSubtle else colors.surfacePrimary)
+                                .border(1.dp, if (selected) colors.borderAction else colors.borderPrimary, RoundedCornerShape(LoveRadius.Full))
+                                .clickable { tapFeedback(); placesCategoryFilter = cat }
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            Text(
+                                text = cat,
+                                style = LoveTheme.type.caption4,
+                                color = if (selected) colors.textAccent else colors.textSecondary,
+                            )
+                        }
+                    }
+                }
+
                 // Tappable Place Memory Cards (tapping flies map camera right to that pin!)
-                places.forEach { place ->
+                if (filteredPlaces.isEmpty()) {
+                    LoveCard(outerRadius = LoveRadius.R24, modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = "No places match this filter yet.",
+                            style = LoveTheme.type.body6,
+                            color = colors.textSecondary,
+                        )
+                    }
+                } else {
+                filteredPlaces.forEach { place ->
                     LoveCard(
                         outerRadius = LoveRadius.R24,
                         modifier = Modifier.fillMaxWidth(),
@@ -816,6 +956,25 @@ fun AtlasScreen(repository: LoveRepository) {
                                 iconRes = LoveIcons.MapPin,
                                 tone = if (place.isWishlist) colors.warning else colors.textAccent,
                             )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .defaultMinSize(minWidth = 38.dp, minHeight = 38.dp)
+                                    .clip(RoundedCornerShape(LoveRadius.R12))
+                                    .background(colors.surfaceSecondary)
+                                    .clickable {
+                                        tapFeedback()
+                                        scope.launch { repository.deletePlace(place.id) }
+                                    },
+                            ) {
+                                LoveIcon(
+                                    iconRes = LoveIcons.Trash,
+                                    contentDescription = "Delete place",
+                                    tint = colors.error,
+                                    size = 16.dp,
+                                )
+                            }
                         }
                         if (place.memoryNote.isNotBlank()) {
                             Spacer(modifier = Modifier.height(LoveSpacing.Space75))
@@ -838,6 +997,7 @@ fun AtlasScreen(repository: LoveRepository) {
                             )
                         }
                     }
+                }
                 }
             }
         }

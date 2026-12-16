@@ -53,6 +53,7 @@ internal data class SyncedPlaceDto(
     val rating: Int = 5,
     val memoryNote: String = "",
     val createdAtEpochMs: Long,
+    val deleted: Boolean = false,
 )
 
 @Serializable

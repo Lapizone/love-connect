@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
@@ -1585,6 +1586,8 @@ private fun CouplePetCareSheet(
 
     val config = LocalConfiguration.current
     val isLandscape = config.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val imeBottomPx = WindowInsets.ime.getBottom(LocalDensity.current)
+    val modalImeOpen = imeBottomPx > 80
 
     Box(
         contentAlignment = Alignment.Center,
@@ -1597,14 +1600,20 @@ private fun CouplePetCareSheet(
                 indication = null,
                 onClick = onDismiss,
             )
-            .padding(horizontal = 20.dp, vertical = if (isLandscape) 12.dp else 24.dp),
+            .padding(horizontal = 20.dp, vertical = if (isLandscape || modalImeOpen) 10.dp else 24.dp),
     ) {
         Column(
             verticalArrangement = Arrangement.spacedBy(LoveSpacing.Space100),
             modifier = Modifier
                 .widthIn(max = if (isLandscape) 580.dp else 460.dp)
                 .fillMaxWidth()
-                .fillMaxHeight(if (isLandscape) 0.90f else 0.74f)
+                .then(
+                    if (modalImeOpen) {
+                        Modifier.heightIn(max = 560.dp)
+                    } else {
+                        Modifier.fillMaxHeight(if (isLandscape) 0.90f else 0.74f)
+                    },
+                )
                 .clip(RoundedCornerShape(LoveRadius.R24))
                 .background(colors.surfacePrimary)
                 .border(1.5.dp, colors.actionPrimary, RoundedCornerShape(LoveRadius.R24))
@@ -1640,7 +1649,8 @@ private fun CouplePetCareSheet(
                 )
             }
 
-            // Interactive Belly-Rub Stage + Live Stats
+            // Interactive Belly-Rub Stage + Live Stats (collapses cleanly when IME keyboard is open so Send button stays visible!)
+            if (!modalImeOpen) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(LoveSpacing.Space100),
@@ -1736,6 +1746,7 @@ private fun CouplePetCareSheet(
                         maxLines = 2,
                     )
                 }
+            }
             }
 
             // Growth Progress Bar

@@ -12,6 +12,14 @@ enum class CallType { VOICE, VIDEO }
 @Serializable
 enum class CallStatus { IDLE, RINGING_OUTGOING, RINGING_INCOMING, CONNECTING, CONNECTED, ENDED }
 
+data class EndedCallSummary(
+    val callId: String = "",
+    val callType: CallType,
+    val isOutgoing: Boolean = false,
+    val durationSec: Long,
+    val reason: String,
+)
+
 data class ActiveCallState(
     val callId: String = "",
     val callType: CallType = CallType.VOICE,
@@ -25,6 +33,7 @@ data class ActiveCallState(
     val isMinimizedPip: Boolean = false,
     val startedAtEpochMs: Long = 0L,
     val statusNote: String = "",
+    val endedSummary: EndedCallSummary? = null,
 )
 
 @Serializable

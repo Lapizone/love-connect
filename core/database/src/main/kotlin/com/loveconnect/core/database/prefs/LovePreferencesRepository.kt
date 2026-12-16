@@ -35,7 +35,7 @@ data class CoupleProfilePrefs(
     val vaultBiometricLock: Boolean = true,
     val flagSecureVault: Boolean = true,
     val quietHoursEnabled: Boolean = false,
-    val discreetLockscreenNotifs: Boolean = true,
+    val discreetLockscreenNotifs: Boolean = false,
     val pushRelayBaseUrl: String = "",
     val safetySealWords: String = "amber · harbor · velvet · cedar · lantern · meadow",
     val defaultPauseMinutes: Int = 60,
@@ -80,6 +80,11 @@ data class CoupleProfilePrefs(
     val customReactionEmojisCsv: String = "",
     val pinnedMessageIdsCsv: String = "",
     val legacyBirthdayEventsCleaned: Boolean = false,
+    val dailyQuestionHistoryJson: String = "",
+    val dateWheelConfigJson: String = "",
+    val preciseTrackingEnabled: Boolean = false,
+    val placesSeededOnce: Boolean = false,
+    val suppressOvulationOnPills: Boolean = true,
 )
 
 class LovePreferencesRepository(
@@ -106,6 +111,7 @@ class LovePreferencesRepository(
         val FLAG_SECURE_VAULT = booleanPreferencesKey("flag_secure_vault")
         val QUIET_HOURS = booleanPreferencesKey("quiet_hours")
         val DISCREET_NOTIFS = booleanPreferencesKey("discreet_notifs")
+        val NOTIF_V46_RICH_DEFAULT_SET = booleanPreferencesKey("notif_v46_rich_default_set")
         val PUSH_RELAY_URL = stringPreferencesKey("push_relay_url")
         val SAFETY_SEAL = stringPreferencesKey("safety_seal")
         val DEFAULT_PAUSE_MIN = intPreferencesKey("default_pause_minutes")
@@ -150,6 +156,11 @@ class LovePreferencesRepository(
         val CUSTOM_REACTION_EMOJIS = stringPreferencesKey("custom_reaction_emojis_csv")
         val PINNED_MESSAGE_IDS = stringPreferencesKey("pinned_message_ids_csv")
         val LEGACY_BDAYS_CLEANED = booleanPreferencesKey("legacy_birthday_events_cleaned")
+        val DAILY_Q_HISTORY = stringPreferencesKey("daily_question_history_json")
+        val DATE_WHEEL_CONFIG = stringPreferencesKey("date_wheel_config_json")
+        val PRECISE_TRACKING = booleanPreferencesKey("precise_tracking_enabled")
+        val PLACES_SEEDED_ONCE = booleanPreferencesKey("places_seeded_once")
+        val SUPPRESS_OVULATION_PILLS = booleanPreferencesKey("suppress_ovulation_on_pills")
     }
 
     val themeSpecFlow: Flow<CustomThemeSpec> = context.lovePrefsDataStore.data.map { prefs ->
@@ -184,7 +195,11 @@ class LovePreferencesRepository(
             vaultBiometricLock = prefs[Keys.VAULT_BIOMETRIC] ?: true,
             flagSecureVault = prefs[Keys.FLAG_SECURE_VAULT] ?: true,
             quietHoursEnabled = prefs[Keys.QUIET_HOURS] ?: false,
-            discreetLockscreenNotifs = prefs[Keys.DISCREET_NOTIFS] ?: true,
+            discreetLockscreenNotifs = if (prefs[Keys.NOTIF_V46_RICH_DEFAULT_SET] == true) {
+                prefs[Keys.DISCREET_NOTIFS] ?: false
+            } else {
+                false
+            },
             pushRelayBaseUrl = prefs[Keys.PUSH_RELAY_URL]?.takeIf { it.isNotBlank() } ?: defaultPushRelayUrl,
             safetySealWords = prefs[Keys.SAFETY_SEAL] ?: "amber · harbor · velvet · cedar · lantern · meadow",
             defaultPauseMinutes = prefs[Keys.DEFAULT_PAUSE_MIN] ?: 60,
@@ -231,6 +246,11 @@ class LovePreferencesRepository(
             customReactionEmojisCsv = prefs[Keys.CUSTOM_REACTION_EMOJIS] ?: "",
             pinnedMessageIdsCsv = prefs[Keys.PINNED_MESSAGE_IDS] ?: "",
             legacyBirthdayEventsCleaned = prefs[Keys.LEGACY_BDAYS_CLEANED] ?: false,
+            dailyQuestionHistoryJson = prefs[Keys.DAILY_Q_HISTORY] ?: "",
+            dateWheelConfigJson = prefs[Keys.DATE_WHEEL_CONFIG] ?: "",
+            preciseTrackingEnabled = prefs[Keys.PRECISE_TRACKING] ?: false,
+            placesSeededOnce = prefs[Keys.PLACES_SEEDED_ONCE] ?: false,
+            suppressOvulationOnPills = prefs[Keys.SUPPRESS_OVULATION_PILLS] ?: true,
         )
     }
 
@@ -263,7 +283,11 @@ class LovePreferencesRepository(
                 vaultBiometricLock = prefs[Keys.VAULT_BIOMETRIC] ?: true,
                 flagSecureVault = prefs[Keys.FLAG_SECURE_VAULT] ?: true,
                 quietHoursEnabled = prefs[Keys.QUIET_HOURS] ?: false,
-                discreetLockscreenNotifs = prefs[Keys.DISCREET_NOTIFS] ?: true,
+                discreetLockscreenNotifs = if (prefs[Keys.NOTIF_V46_RICH_DEFAULT_SET] == true) {
+                    prefs[Keys.DISCREET_NOTIFS] ?: false
+                } else {
+                    false
+                },
                 pushRelayBaseUrl = prefs[Keys.PUSH_RELAY_URL]?.takeIf { it.isNotBlank() } ?: defaultPushRelayUrl,
                 safetySealWords = prefs[Keys.SAFETY_SEAL] ?: "amber · harbor · velvet · cedar · lantern · meadow",
                 defaultPauseMinutes = prefs[Keys.DEFAULT_PAUSE_MIN] ?: 60,
@@ -327,6 +351,7 @@ class LovePreferencesRepository(
             prefs[Keys.FLAG_SECURE_VAULT] = updated.flagSecureVault
             prefs[Keys.QUIET_HOURS] = updated.quietHoursEnabled
             prefs[Keys.DISCREET_NOTIFS] = updated.discreetLockscreenNotifs
+            prefs[Keys.NOTIF_V46_RICH_DEFAULT_SET] = true
             prefs[Keys.PUSH_RELAY_URL] = updated.pushRelayBaseUrl
             prefs[Keys.SAFETY_SEAL] = updated.safetySealWords
             prefs[Keys.DEFAULT_PAUSE_MIN] = updated.defaultPauseMinutes
@@ -371,6 +396,11 @@ class LovePreferencesRepository(
             prefs[Keys.CUSTOM_REACTION_EMOJIS] = updated.customReactionEmojisCsv
             prefs[Keys.PINNED_MESSAGE_IDS] = updated.pinnedMessageIdsCsv
             prefs[Keys.LEGACY_BDAYS_CLEANED] = updated.legacyBirthdayEventsCleaned
+            prefs[Keys.DAILY_Q_HISTORY] = updated.dailyQuestionHistoryJson
+            prefs[Keys.DATE_WHEEL_CONFIG] = updated.dateWheelConfigJson
+            prefs[Keys.PRECISE_TRACKING] = updated.preciseTrackingEnabled
+            prefs[Keys.PLACES_SEEDED_ONCE] = updated.placesSeededOnce
+            prefs[Keys.SUPPRESS_OVULATION_PILLS] = updated.suppressOvulationOnPills
         }
     }
 }

@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -185,13 +186,29 @@ fun HomeScreen(
 
     val activeQuote = quotes.firstOrNull()
     val fridgeNote = notes.firstOrNull { it.isPinnedFridge }
-    val nextEvent = events.firstOrNull()
+    val nextEvent = remember(events, profile.myName, profile.myBirthdayIso, profile.partnerName, profile.partnerBirthdayIso, today) {
+        val manualSnapshots = events.map { CalendarEventSnapshot(it.id, it.title, it.dateIso, it.timeLabel, it.category, it.notes) }
+        val birthdaySnapshots = CalendarRecurrenceEngine.buildSettingsBirthdaySnapshots(
+            myName = profile.myName,
+            myBirthdayIso = profile.myBirthdayIso,
+            partnerName = profile.partnerName,
+            partnerBirthdayIso = profile.partnerBirthdayIso,
+        )
+        (manualSnapshots + birthdaySnapshots)
+            .mapNotNull { snap ->
+                val occ = CalendarRecurrenceEngine.nextOccurrence(snap, today) ?: return@mapNotNull null
+                if (occ.isBefore(today)) null else snap.copy(dateIso = occ.toString()) to occ
+            }
+            .minByOrNull { it.second }
+            ?.first
+    }
 
     LoveBackgroundCanvas(slot = SurfaceSlot.HOME) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = LoveSpacing.Space200)
                 .padding(top = LoveSpacing.Space200, bottom = 112.dp),

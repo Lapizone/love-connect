@@ -20,11 +20,14 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.google.android.gms.location.FusedLocationProviderClient
+import com.google.android.gms.location.Granularity
 import com.google.android.gms.location.LocationCallback
 import com.google.android.gms.location.LocationRequest
 import com.google.android.gms.location.LocationResult
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
+import com.loveconnect.core.common.location.LocationFixSample
+import com.loveconnect.core.common.location.LocationSanityFilter
 import com.loveconnect.core.common.model.LocationMode
 import com.loveconnect.core.common.model.LocationTelemetry
 import kotlinx.coroutines.CoroutineScope
@@ -49,6 +52,8 @@ class LocationTrackingService : Service() {
     companion object {
         const val ACTION_START_AMBIENT = "com.loveconnect.action.LOC_AMBIENT"
         const val ACTION_BOOST_LIVE_WATCH = "com.loveconnect.action.LOC_LIVE_WATCH"
+        const val ACTION_SET_PRECISE_MODE = "com.loveconnect.action.LOC_SET_PRECISE"
+        const val EXTRA_PRECISE_ENABLED = "extra_precise_enabled"
         const val ACTION_PAUSE_SURPRISE = "com.loveconnect.action.LOC_PAUSE"
         const val ACTION_STOP = "com.loveconnect.action.LOC_STOP"
 
@@ -162,6 +167,7 @@ class LocationTrackingService : Service() {
             ACTION_PAUSE_SURPRISE -> {
                 // Stop active GPS & FGS cleanly while marking honest Surprise Mode state
                 currentMode = LocationMode.PAUSED_SURPRISE
+                sanityFilter.reset()
                 stopTracking()
                 _myTelemetry.value = _myTelemetry.value.copy(
                     mode = LocationMode.PAUSED_SURPRISE,
@@ -170,6 +176,24 @@ class LocationTrackingService : Service() {
                 )
                 stopSelf()
                 return START_NOT_STICKY
+            }
+            ACTION_SET_PRECISE_MODE -> {
+                if (!hasForegroundLocationPermission(this)) {
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+                val enabled = intent?.getBooleanExtra(EXTRA_PRECISE_ENABLED, false) ?: false
+                preciseLiveMode = enabled
+                liveWatchDecayJob?.cancel()
+                val nextMode = if (enabled) LocationMode.LIVE_WATCH else LocationMode.AMBIENT
+                currentMode = nextMode
+                val text = if (enabled) "Precise live tracking active" else "Sharing accurate location with partner"
+                if (!promoteForegroundSafely(text)) {
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+                requestUpdates(nextMode)
+                return if (hasBackgroundLocationPermission(this)) START_STICKY else START_NOT_STICKY
             }
             ACTION_BOOST_LIVE_WATCH -> {
                 if (!hasForegroundLocationPermission(this)) {
@@ -190,6 +214,7 @@ class LocationTrackingService : Service() {
                     stopSelf()
                     return START_NOT_STICKY
                 }
+                preciseLiveMode = false
                 currentMode = LocationMode.AMBIENT
                 if (!promoteForegroundSafely("Sharing ambient location with partner")) {
                     stopSelf()
@@ -205,9 +230,9 @@ class LocationTrackingService : Service() {
         liveWatchDecayJob?.cancel()
         liveWatchDecayJob = serviceScope.launch {
             delay(60_000L)
-            if (currentMode == LocationMode.LIVE_WATCH) {
+            if (currentMode == LocationMode.LIVE_WATCH && !preciseLiveMode) {
                 currentMode = LocationMode.AMBIENT
-                if (promoteForegroundSafely("Sharing ambient location with partner")) {
+                if (promoteForegroundSafely("Sharing accurate location with partner")) {
                     requestUpdates(LocationMode.AMBIENT)
                 } else {
                     stopSelf()
@@ -259,13 +284,21 @@ class LocationTrackingService : Service() {
         fusedClient.removeLocationUpdates(locationCallback)
         val req = when (mode) {
             LocationMode.LIVE_WATCH -> LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 2_000L)
-                .setMinUpdateIntervalMillis(1_500L)
+                .setMinUpdateIntervalMillis(1_200L)
+                .setMinUpdateDistanceMeters(2f)
+                .setGranularity(Granularity.GRANULARITY_FINE)
+                .setMaxUpdateAgeMillis(5_000L)
                 .build()
-            LocationMode.MOVING -> LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 20_000L)
-                .setMinUpdateDistanceMeters(15f)
+            LocationMode.MOVING -> LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 15_000L)
+                .setMinUpdateDistanceMeters(10f)
+                .setGranularity(Granularity.GRANULARITY_FINE)
+                .setMaxUpdateAgeMillis(10_000L)
                 .build()
-            LocationMode.AMBIENT -> LocationRequest.Builder(Priority.PRIORITY_BALANCED_POWER_ACCURACY, 180_000L)
-                .setMinUpdateDistanceMeters(50f)
+            LocationMode.AMBIENT -> LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 45_000L)
+                .setMinUpdateIntervalMillis(20_000L)
+                .setMinUpdateDistanceMeters(20f)
+                .setGranularity(Granularity.GRANULARITY_FINE)
+                .setMaxUpdateAgeMillis(15_000L)
                 .build()
             LocationMode.PAUSED_SURPRISE -> return
         }
@@ -274,7 +307,22 @@ class LocationTrackingService : Service() {
         }
     }
 
+    private val sanityFilter = LocationSanityFilter()
+    @Volatile private var preciseLiveMode: Boolean = false
+
     private fun handleLocation(loc: Location) {
+        val now = System.currentTimeMillis()
+        val decision = sanityFilter.evaluate(
+            LocationFixSample(
+                latitude = loc.latitude,
+                longitude = loc.longitude,
+                accuracyMeters = if (loc.hasAccuracy()) loc.accuracy else 999f,
+                speedMps = if (loc.hasSpeed()) loc.speed else 0f,
+                timestampMs = now,
+            ),
+        )
+        if (!decision.accept) return
+
         val (batteryPct, charging) = readLiveBatterySnapshot(this)
         val speedKmh = loc.speed * 3.6f
         val activity = when {
@@ -289,8 +337,8 @@ class LocationTrackingService : Service() {
         }
 
         _myTelemetry.value = LocationTelemetry(
-            latitude = loc.latitude,
-            longitude = loc.longitude,
+            latitude = decision.effectiveLatitude,
+            longitude = decision.effectiveLongitude,
             accuracyMeters = loc.accuracy,
             speedMps = loc.speed,
             bearingDeg = loc.bearing,
@@ -299,7 +347,7 @@ class LocationTrackingService : Service() {
             placeLabel = if (loc.accuracy <= 25f) "Precise GPS fix" else "Nearby",
             activityLabel = activity,
             mode = currentMode,
-            updatedAtEpochMs = System.currentTimeMillis(),
+            updatedAtEpochMs = now,
         )
     }
 

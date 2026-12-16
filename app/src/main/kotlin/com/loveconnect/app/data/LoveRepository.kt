@@ -171,13 +171,33 @@ private data class SyncedCycleCareSnapshotDto(
 )
 
 @Serializable
+private data class SyncedChatEditEntry(
+    val bodyText: String,
+    val editedAtEpochMs: Long,
+)
+
+@Serializable
+private data class SyncedChatEditsMap(
+    val byId: Map<String, SyncedChatEditEntry> = emptyMap(),
+)
+
+@Serializable
 data class LoveCouponItem(
     val id: String,
     val title: String,
     val description: String,
     val redeemed: Boolean = false,
     val redeemedBy: String = "",
+    val redeemedAtEpochMs: Long = 0L,
     val createdAtEpochMs: Long = 0L,
+)
+
+@Serializable
+data class DailyQuestionHistoryEntry(
+    val dateIso: String,
+    val promptIndex: Int = 0,
+    val questionText: String = "",
+    val answersByUid: Map<String, String> = emptyMap(),
 )
 
 @Serializable
@@ -187,6 +207,19 @@ data class DailyQuestionSyncState(
     val answersByUid: Map<String, String> = emptyMap(),
     val streak: Int = 1,
     val lastCompletedDateIso: String = "",
+    val history: List<DailyQuestionHistoryEntry> = emptyList(),
+)
+
+@Serializable
+data class DateWheelSlice(
+    val label: String,
+    val colorArgb: Long,
+)
+
+@Serializable
+data class DateWheelSyncState(
+    val slices: List<DateWheelSlice> = emptyList(),
+    val updatedAtEpochMs: Long = 0L,
 )
 
 @Singleton
@@ -346,10 +379,63 @@ class LoveRepository @Inject constructor(
             }
         }
         syncScope.launch {
-            callManager.endedCallEvents.collect {
+            callManager.endedCallEvents.collect { endedCallId ->
                 sfx.stopCallRinging()
                 notifications.cancelIncomingCallNotification()
                 sfx.playCallEnd()
+                if (endedCallId.isNotBlank()) {
+                    val summary = callManager.callState.value.endedSummary
+                    val callType = summary?.callType ?: CallType.VOICE
+                    val durationSec = summary?.durationSec ?: 0L
+                    val isOutgoing = summary?.isOutgoing ?: false
+                    val outcome = if (durationSec > 0L) "COMPLETED" else "NO_ANSWER"
+                    val logId = "calllog_$endedCallId"
+                    if (db.messageDao().getById(logId) == null) {
+                        val myUid = syncEngine.currentUid ?: "me"
+                        val now = System.currentTimeMillis()
+                        val body = "${callType.name}|$outcome|$durationSec"
+                        db.messageDao().upsert(
+                            MessageEntity(
+                                id = logId,
+                                senderUid = myUid,
+                                isFromMe = isOutgoing,
+                                msgType = "call_log",
+                                bodyText = body,
+                                isSynced = true,
+                                createdAtEpochMs = now,
+                            ),
+                        )
+                        if (isOutgoing) {
+                            syncEngine.pushEncryptedMessage(
+                                SyncedMessageDto(
+                                    id = logId,
+                                    senderUid = myUid,
+                                    msgType = "call_log",
+                                    bodyText = body,
+                                    createdAtEpochMs = now,
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        val editsMap = mutableMapOf<String, SyncedChatEditEntry>()
+        syncScope.launch {
+            syncEngine.observeGameState("chat_edits").collect { raw ->
+                runCatching { json.decodeFromString(SyncedChatEditsMap.serializer(), raw) }
+                    .onSuccess { dto ->
+                        dto.byId.forEach { (msgId, entry) ->
+                            val prev = editsMap[msgId]
+                            if (prev == null || entry.editedAtEpochMs > prev.editedAtEpochMs) {
+                                editsMap[msgId] = entry
+                                val cur = db.messageDao().getById(msgId)
+                                if (cur != null && entry.editedAtEpochMs > cur.editedAtEpochMs) {
+                                    db.messageDao().updateBodyText(msgId, entry.bodyText, entry.editedAtEpochMs)
+                                }
+                            }
+                        }
+                    }
             }
         }
     }
@@ -772,9 +858,10 @@ class LoveRepository @Inject constructor(
                                     },
                                     isSynced = true,
                                     createdAtEpochMs = dto.createdAtEpochMs,
+                                    editedAtEpochMs = maxOf(dto.editedAtEpochMs, existing?.editedAtEpochMs ?: 0L),
                                 ),
                             )
-                            if (isNewRemote) {
+                            if (isNewRemote && dto.msgType != "call_log") {
                                 sfx.playMessageReceived()
                                 haptics.tick()
                                 launch { recordChatStreakActivity(dto.senderUid, dto.createdAtEpochMs) }
@@ -788,6 +875,7 @@ class LoveRepository @Inject constructor(
                                     "gif", "gif_vault" -> "Sent a GIF"
                                     "photo" -> "Sent a photo"
                                     "video" -> "Sent a video"
+                                    "voice" -> dto.bodyText.ifBlank { "Sent a voice message" }
                                     else -> dto.bodyText
                                 }
                                 notifications.notifyChatMessage(
@@ -795,6 +883,7 @@ class LoveRepository @Inject constructor(
                                     preview = preview,
                                     discreet = latestProfile.discreetLockscreenNotifs,
                                     customSoundUri = latestProfile.notificationSoundUri,
+                                    partnerAvatarPath = latestProfile.partnerAvatarPath,
                                 )
                             }
                         }
@@ -832,6 +921,7 @@ class LoveRepository @Inject constructor(
                             whisper = poke.whisperNote,
                             discreet = latestProfile.discreetLockscreenNotifs,
                             customSoundUri = latestProfile.notificationSoundUri,
+                            partnerAvatarPath = latestProfile.partnerAvatarPath,
                         )
                     }
                 }
@@ -1077,6 +1167,10 @@ class LoveRepository @Inject constructor(
                         blobs.forEach { blob ->
                             runCatching { json.decodeFromString(SyncedPlaceDto.serializer(), blob.plaintextJson) }
                                 .onSuccess { dto ->
+                                    if (dto.deleted) {
+                                        db.placesDao().deleteById(dto.id)
+                                        return@onSuccess
+                                    }
                                     val isNewRemote = dto.id !in existingIds && blob.ownerUid != myUid && dto.createdAtEpochMs >= syncStartedAtMs
                                     db.placesDao().upsert(
                                         PlaceMemoryEntity(
@@ -1101,6 +1195,7 @@ class LoveRepository @Inject constructor(
                                             route = "atlas",
                                             discreet = latestProfile.discreetLockscreenNotifs,
                                             customSoundUri = latestProfile.notificationSoundUri,
+                                            partnerAvatarPath = latestProfile.partnerAvatarPath,
                                         )
                                     }
                                 }
@@ -1394,6 +1489,18 @@ class LoveRepository @Inject constructor(
                                         discreetNotification = dto.discreetNotification,
                                     ),
                                 )
+                                com.loveconnect.app.feature.health.PillAlarmReceiver.scheduleDailyReminder(
+                                    context = context,
+                                    hour = dto.reminderHour,
+                                    minute = dto.reminderMinute,
+                                    pillName = dto.scheduleName.ifBlank { "Daily pill pack" },
+                                    urgentAlarm = dto.urgentAlarmEnabled,
+                                    snoozeMinutes = dto.snoozeMinutes,
+                                    discreet = dto.discreetNotification,
+                                )
+                                if (dto.intakesByDateIso[LocalDate.now().toString()] == true) {
+                                    com.loveconnect.app.feature.health.PillAlarmReceiver.cancelActiveAlarmNotification(context)
+                                }
                                 if (existingSchedule?.packStartDateIso != packStart || dto.intakesByDateIso.isEmpty()) {
                                     db.healthDao().clearAllPillIntakes()
                                 }
@@ -1415,6 +1522,7 @@ class LoveRepository @Inject constructor(
                                         route = "health",
                                         discreet = p.discreetLockscreenNotifs,
                                         customSoundUri = p.notificationSoundUri,
+                                        partnerAvatarPath = p.partnerAvatarPath,
                                     )
                                 }
                             }
@@ -2022,7 +2130,90 @@ class LoveRepository @Inject constructor(
                 createdAtEpochMs = now,
             ),
         )
-        relayPushBestEffort(RelayEventType.CHAT_MESSAGE, id)
+        val pushPreview = when (msgType) {
+            "gif", "gif_vault" -> "Sent a GIF"
+            "photo" -> "Sent a photo"
+            "video" -> "Sent a video"
+            "voice" -> text.substringBefore("|").ifBlank { "Voice message" }
+            "call_log" -> "Call update"
+            else -> text.trim().take(140)
+        }
+        if (msgType != "call_log") {
+            relayPushBestEffort(RelayEventType.CHAT_MESSAGE, pushPreview)
+        }
+    }
+
+    suspend fun editTextMessage(messageId: String, newText: String) {
+        val trimmed = newText.trim()
+        if (trimmed.isBlank()) return
+        val existing = db.messageDao().getById(messageId) ?: return
+        if (!existing.isFromMe || (existing.msgType != "text" && existing.msgType != "bump")) return
+        val editedAt = System.currentTimeMillis()
+        db.messageDao().updateBodyText(messageId, trimmed, editedAt)
+        haptics.tick()
+        syncScope.launch {
+            val recentEdits = db.messageDao().observeAll().first()
+                .filter { it.editedAtEpochMs > 0L }
+                .takeLast(30)
+                .associate { it.id to SyncedChatEditEntry(it.bodyText, it.editedAtEpochMs) }
+                .toMutableMap()
+            recentEdits[messageId] = SyncedChatEditEntry(trimmed, editedAt)
+            syncEngine.pushGameState(
+                "chat_edits",
+                json.encodeToString(SyncedChatEditsMap.serializer(), SyncedChatEditsMap(recentEdits)),
+            )
+        }
+        showTopToast("Message updated")
+    }
+
+    suspend fun sendVoiceMessage(audioFile: File, durationMs: Long) {
+        if (!audioFile.exists() || audioFile.length() == 0L) return
+        val durationSec = ((durationMs + 500L) / 1000L).coerceAtLeast(1L)
+        val durationLabel = "%d:%02d".format(durationSec / 60L, durationSec % 60L)
+        val itemId = UUID.randomUUID().toString().replace("-", "").take(16)
+        val fileKey = CoupleCryptoEngine.generateRandomKeyBytes(32)
+        val scope = VaultScope.SHARED
+        val aad = "vault|$scope|$itemId".toByteArray(Charsets.UTF_8)
+        val encryptedFile = withContext(Dispatchers.IO) {
+            audioFile.inputStream().use { input ->
+                vaultStorage.encryptStreamToVault(
+                    source = input,
+                    scope = scope,
+                    itemId = itemId,
+                    fileKey = fileKey,
+                    aad = aad,
+                )
+            }
+        }
+        runCatching { audioFile.delete() }
+        val item = VaultItemEntity(
+            id = itemId,
+            ownerUid = syncEngine.currentUid ?: "me",
+            scope = scope.name,
+            albumName = "Voice Notes",
+            mimeType = "audio/mp4",
+            localEncryptedPath = encryptedFile.absolutePath,
+            wrappedFileKeyB64 = Base64.encodeToString(fileKey, Base64.NO_WRAP),
+            caption = "Voice note ($durationLabel)",
+            durationMs = durationMs,
+            sizeBytes = encryptedFile.length(),
+            createdAtEpochMs = System.currentTimeMillis(),
+        )
+        db.vaultDao().upsert(item)
+        val syncedItem = syncVaultItemToPartnerAndDrive(item, encryptedFile, viewOnce = false)
+        sendTextMessage(
+            text = "Voice message · $durationLabel|$durationMs",
+            msgType = "voice",
+            vaultItemId = syncedItem.id,
+        )
+    }
+
+    suspend fun getPlayableVoiceBytes(vaultItemId: String): ByteArray? = withContext(Dispatchers.IO) {
+        val item = db.vaultDao().getById(vaultItemId) ?: return@withContext null
+        val ready = runCatching { ensureVaultItemDownloaded(item) }.getOrDefault(item)
+        val encFile = File(ready.localEncryptedPath)
+        if (!encFile.exists() || encFile.length() == 0L) return@withContext null
+        runCatching { decryptVaultImageToRam(ready) }.getOrNull()
     }
 
     suspend fun bumpMessage(original: MessageEntity) {
@@ -2933,10 +3124,33 @@ class LoveRepository @Inject constructor(
         )
         haptics.tick()
         if (!currentlyTaken) {
+            if (dateIso == LocalDate.now().toString()) {
+                com.loveconnect.app.feature.health.PillAlarmReceiver.cancelActiveAlarmNotification(context)
+            }
             sfx.playCelebration()
             syncScope.launch { awardPetPassiveXp(5) }
             emitPetPulse(trigger = "pill_logged", animAction = "celebrate")
             showTopToast("Pill logged for $dateIso")
+        }
+        pushPillSyncState()
+    }
+
+    suspend fun togglePillIntake(dateIso: String, taken: Boolean) = withContext(Dispatchers.IO) {
+        val schedule = db.healthDao().getPillScheduleOnce()
+        db.healthDao().upsertPillIntake(
+            PillIntakeEntity(
+                dateIso = dateIso,
+                scheduleId = schedule?.id ?: "pill_primary",
+                taken = taken,
+                takenAtEpochMs = if (taken) System.currentTimeMillis() else null,
+            ),
+        )
+        if (taken) {
+            if (dateIso == LocalDate.now().toString()) {
+                com.loveconnect.app.feature.health.PillAlarmReceiver.cancelActiveAlarmNotification(context)
+            }
+            sfx.playCelebration()
+            syncScope.launch { awardPetPassiveXp(5) }
         }
         pushPillSyncState()
     }
@@ -3021,6 +3235,11 @@ class LoveRepository @Inject constructor(
             updatedAtEpochMs = System.currentTimeMillis(),
         )
         syncEngine.pushGameState("pill_sync", json.encodeToString(SyncedPillPackDto.serializer(), dto))
+    }
+
+    suspend fun setSuppressOvulationOnPills(enabled: Boolean) {
+        prefs.updateProfile { it.copy(suppressOvulationOnPills = enabled) }
+        haptics.tick()
     }
 
     suspend fun updateHealthSharing(level: HealthSharingLevel) {
@@ -3273,6 +3492,45 @@ class LoveRepository @Inject constructor(
         )
     }
 
+    suspend fun deletePlace(placeId: String) {
+        db.placesDao().deleteById(placeId)
+        prefs.updateProfile { it.copy(placesSeededOnce = true) }
+        haptics.tick()
+        val tombstoneJson = json.encodeToString(
+            SyncedPlaceDto.serializer(),
+            SyncedPlaceDto(
+                id = placeId,
+                name = "",
+                city = "",
+                latitude = 0.0,
+                longitude = 0.0,
+                visitedDateIso = "",
+                createdAtEpochMs = System.currentTimeMillis(),
+                deleted = true,
+            ),
+        )
+        syncEngine.updateEncryptedRecord(
+            collection = "places",
+            docId = placeId,
+            domain = CryptoDomain.LOCATION,
+            plaintextJson = tombstoneJson,
+        )
+        showTopToast("Place removed")
+    }
+
+    suspend fun setPreciseTrackingEnabled(enabled: Boolean) {
+        prefs.updateProfile { it.copy(preciseTrackingEnabled = enabled) }
+        haptics.tick()
+        if (LocationTrackingService.hasForegroundLocationPermission(context)) {
+            val intent = Intent(context, LocationTrackingService::class.java).apply {
+                action = LocationTrackingService.ACTION_SET_PRECISE_MODE
+                putExtra(LocationTrackingService.EXTRA_PRECISE_ENABLED, enabled)
+            }
+            runCatching { ContextCompat.startForegroundService(context, intent) }
+        }
+        showTopToast(if (enabled) "Precise smooth live tracking on" else "Normal accurate tracking on")
+    }
+
     fun requestLiveWatchBoost() {
         _partnerTelemetry.value = _partnerTelemetry.value.copy(
             mode = LocationMode.LIVE_WATCH,
@@ -3419,6 +3677,7 @@ class LoveRepository @Inject constructor(
                 existing.copy(
                     redeemed = existing.redeemed || item.redeemed,
                     redeemedBy = existing.redeemedBy.ifBlank { item.redeemedBy },
+                    redeemedAtEpochMs = maxOf(existing.redeemedAtEpochMs, item.redeemedAtEpochMs),
                     createdAtEpochMs = maxOf(existing.createdAtEpochMs, item.createdAtEpochMs),
                 )
             }
@@ -3461,23 +3720,59 @@ class LoveRepository @Inject constructor(
         } else {
             baseStreak to prevLastCompleted
         }
+        val mergedHistory = mergeDailyQHistory(
+            parseDailyQHistory(profile.dailyQuestionHistoryJson),
+            remote.history,
+        )
         val mergedState = DailyQuestionSyncState(
             dateIso = remote.dateIso,
             promptIndex = remote.promptIndex,
             answersByUid = mergedAnswers,
             streak = nextStreak,
             lastCompletedDateIso = nextLastCompleted,
+            history = mergedHistory.take(6),
         )
         val encoded = json.encodeToString(DailyQuestionSyncState.serializer(), mergedState)
+        val encodedHistory = json.encodeToString(ListSerializer(DailyQuestionHistoryEntry.serializer()), mergedHistory)
         prefs.updateProfile {
-            it.copy(dailyQuestionStateJson = encoded, dailyQuestionStreak = nextStreak)
+            it.copy(
+                dailyQuestionStateJson = encoded,
+                dailyQuestionStreak = nextStreak,
+                dailyQuestionHistoryJson = encodedHistory,
+            )
         }
         if (mergedAnswers.size > remote.answersByUid.size) {
             pushCoopGameState("daily_question", encoded)
         }
     }
 
-    suspend fun submitDailyQuestionAnswer(answer: String, promptIndex: Int) {
+    fun parseDailyQHistory(rawJson: String): List<DailyQuestionHistoryEntry> {
+        if (rawJson.isBlank()) return emptyList()
+        return runCatching {
+            json.decodeFromString(ListSerializer(DailyQuestionHistoryEntry.serializer()), rawJson)
+        }.getOrDefault(emptyList())
+    }
+
+    private fun mergeDailyQHistory(
+        local: List<DailyQuestionHistoryEntry>,
+        remote: List<DailyQuestionHistoryEntry>,
+    ): List<DailyQuestionHistoryEntry> {
+        val byDate = LinkedHashMap<String, DailyQuestionHistoryEntry>()
+        (local + remote).forEach { entry ->
+            val prev = byDate[entry.dateIso]
+            byDate[entry.dateIso] = if (prev == null) {
+                entry
+            } else {
+                prev.copy(
+                    questionText = prev.questionText.ifBlank { entry.questionText },
+                    answersByUid = prev.answersByUid + entry.answersByUid,
+                )
+            }
+        }
+        return byDate.values.sortedByDescending { it.dateIso }.take(120)
+    }
+
+    suspend fun submitDailyQuestionAnswer(answer: String, promptIndex: Int, questionText: String = "") {
         val uid = syncEngine.currentUid ?: "me"
         val today = LocalDate.now()
         val todayIso = today.toString()
@@ -3493,16 +3788,32 @@ class LoveRepository @Inject constructor(
         } else {
             existing.streak to existing.lastCompletedDateIso
         }
+        val currentEntry = DailyQuestionHistoryEntry(
+            dateIso = todayIso,
+            promptIndex = promptIndex,
+            questionText = questionText,
+            answersByUid = updatedAnswers,
+        )
+        val mergedHistory = mergeDailyQHistory(
+            parseDailyQHistory(profile.dailyQuestionHistoryJson),
+            listOf(currentEntry),
+        )
         val nextState = DailyQuestionSyncState(
             dateIso = todayIso,
             promptIndex = promptIndex,
             answersByUid = updatedAnswers,
             streak = nextStreak,
             lastCompletedDateIso = nextLastCompleted,
+            history = mergedHistory.take(6),
         )
         val encoded = json.encodeToString(DailyQuestionSyncState.serializer(), nextState)
+        val encodedHistory = json.encodeToString(ListSerializer(DailyQuestionHistoryEntry.serializer()), mergedHistory)
         prefs.updateProfile {
-            it.copy(dailyQuestionStateJson = encoded, dailyQuestionStreak = nextStreak)
+            it.copy(
+                dailyQuestionStateJson = encoded,
+                dailyQuestionStreak = nextStreak,
+                dailyQuestionHistoryJson = encodedHistory,
+            )
         }
         pushCoopGameState("daily_question", encoded)
         if (unlockedBoth) {
@@ -3510,6 +3821,49 @@ class LoveRepository @Inject constructor(
         } else {
             sfx.playMessageSent()
             haptics.tick()
+        }
+    }
+
+    fun defaultDateWheelSlices(): List<DateWheelSlice> = listOf(
+        DateWheelSlice("Ramen & walk", 0xFFD98B9AL),
+        DateWheelSlice("Cook together", 0xFF473742L),
+        DateWheelSlice("Cozy movie", 0xFFE6C9A8L),
+        DateWheelSlice("Dessert run", 0xFF2D3944L),
+        DateWheelSlice("Sunset drive", 0xFFC46D82L),
+        DateWheelSlice("Game night", 0xFF39463EL),
+        DateWheelSlice("Coffee date", 0xFFD8A878L),
+        DateWheelSlice("Picnic spot", 0xFF3A303BL),
+    )
+
+    fun parseDateWheelSlices(rawJson: String): List<DateWheelSlice> {
+        if (rawJson.isBlank()) return defaultDateWheelSlices()
+        return runCatching {
+            json.decodeFromString(DateWheelSyncState.serializer(), rawJson).slices
+        }.getOrNull()?.takeIf { it.size >= 2 } ?: defaultDateWheelSlices()
+    }
+
+    suspend fun saveAndSyncDateWheel(slices: List<DateWheelSlice>) {
+        val clean = slices.filter { it.label.isNotBlank() }.take(12)
+        if (clean.size < 2) return
+        val dto = DateWheelSyncState(slices = clean, updatedAtEpochMs = System.currentTimeMillis())
+        val encoded = json.encodeToString(DateWheelSyncState.serializer(), dto)
+        prefs.updateProfile { it.copy(dateWheelConfigJson = encoded) }
+        pushCoopGameState("date_wheel", encoded)
+        haptics.tick()
+        showTopToast("Date wheel saved & synced")
+    }
+
+    suspend fun mergeRemoteDateWheel(rawJson: String) {
+        val remote = runCatching {
+            json.decodeFromString(DateWheelSyncState.serializer(), rawJson)
+        }.getOrNull() ?: return
+        if (remote.slices.size < 2) return
+        val localRaw = prefs.profileFlow.first().dateWheelConfigJson
+        val localTs = runCatching {
+            json.decodeFromString(DateWheelSyncState.serializer(), localRaw).updatedAtEpochMs
+        }.getOrDefault(0L)
+        if (remote.updatedAtEpochMs >= localTs) {
+            prefs.updateProfile { it.copy(dateWheelConfigJson = rawJson) }
         }
     }
 

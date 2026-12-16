@@ -1,9 +1,14 @@
 package com.loveconnect.app.feature.chat
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.MediaDataSource
+import android.media.MediaPlayer
 import android.os.ParcelFileDescriptor
+import androidx.core.content.ContextCompat
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -78,7 +83,9 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -93,6 +100,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
@@ -120,6 +128,7 @@ import com.loveconnect.app.data.LoveRepository
 import com.loveconnect.app.feature.camera.PhotoEditorSurface
 import com.loveconnect.app.feature.camera.decodeUprightBitmapFromStream
 import com.loveconnect.core.common.chat.ChatLinkAndPresenceHelper
+import com.loveconnect.core.common.model.CallStatus
 import com.loveconnect.core.common.model.CallType
 import com.loveconnect.core.common.model.SurfaceSlot
 import com.loveconnect.core.common.model.VaultScope
@@ -251,9 +260,63 @@ fun ChatScreen(
     }
 
     val composerState = rememberTextFieldState()
+    var composerText by remember { mutableStateOf("") }
+    var editingMessage by remember { mutableStateOf<MessageEntity?>(null) }
+
+    val callState by repository.callState.collectAsStateWithLifecycle()
+    val voiceRecorder = remember(context) { VoiceMessageRecorder(context) }
+    var isRecordingVoice by remember { mutableStateOf(false) }
+    var recordingElapsedMs by remember { mutableLongStateOf(0L) }
+    var recordingAmp by remember { mutableFloatStateOf(0.15f) }
+    var activeVoicePlayer by remember { mutableStateOf<MediaPlayer?>(null) }
+    var playingVoiceMsgId by remember { mutableStateOf<String?>(null) }
+    var voicePlayProgress by remember { mutableFloatStateOf(0f) }
+
+    val micPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted && voiceRecorder.start()) {
+            isRecordingVoice = true
+            recordingElapsedMs = 0L
+        } else if (!granted) {
+            repository.showTopToast("Microphone permission needed for voice messages", isError = true)
+        }
+    }
+
+    LaunchedEffect(isRecordingVoice) {
+        while (isRecordingVoice) {
+            recordingElapsedMs = voiceRecorder.elapsedMs()
+            recordingAmp = voiceRecorder.currentAmplitudeNormalized()
+            delay(85L)
+        }
+    }
+
+    LaunchedEffect(playingVoiceMsgId) {
+        while (playingVoiceMsgId != null) {
+            val mp = activeVoicePlayer
+            if (mp != null && runCatching { mp.isPlaying }.getOrDefault(false)) {
+                val dur = runCatching { mp.duration }.getOrDefault(1).coerceAtLeast(1)
+                val pos = runCatching { mp.currentPosition }.getOrDefault(0)
+                voicePlayProgress = (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+            }
+            delay(80L)
+        }
+        voicePlayProgress = 0f
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            voiceRecorder.cancel()
+            runCatching {
+                activeVoicePlayer?.stop()
+                activeVoicePlayer?.release()
+            }
+            activeVoicePlayer = null
+        }
+    }
 
     // Broadcast real-time typing status to partner when composer has text (auto-clears after 3.5s idle or screen exit)
-    val currentDraftText = composerState.text.toString()
+    val currentDraftText = composerText
     LaunchedEffect(currentDraftText) {
         if (currentDraftText.isNotBlank()) {
             repository.setMyChatTyping(true)
@@ -531,8 +594,10 @@ fun ChatScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(
-                            horizontal = LoveSpacing.Space100,
-                            vertical = if (isLandscape) LoveSpacing.Space50 else LoveSpacing.Space75,
+                            start = LoveSpacing.Space100,
+                            end = LoveSpacing.Space100,
+                            top = 4.dp,
+                            bottom = 2.dp,
                         )
                         .clip(RoundedCornerShape(LoveRadius.R24))
                         .background(colors.surfacePrimary.copy(alpha = 0.94f))
@@ -646,6 +711,79 @@ fun ChatScreen(
                     }
                 }
 
+                // Meta Messenger / Instagram-style Live Ongoing Call Banner inside Chat
+                AnimatedVisibility(
+                    visible = callState.status != CallStatus.IDLE && callState.status != CallStatus.ENDED,
+                    enter = expandVertically(tween(180)) + fadeIn(tween(150)),
+                    exit = shrinkVertically(tween(150)) + fadeOut(tween(120)),
+                ) {
+                    val isVideoCall = callState.callType == CallType.VIDEO
+                    val isRingingIn = callState.status == CallStatus.RINGING_INCOMING
+                    val callLabel = when (callState.status) {
+                        CallStatus.RINGING_INCOMING -> if (isVideoCall) "Incoming video call" else "Incoming voice call"
+                        CallStatus.RINGING_OUTGOING -> if (isVideoCall) "Calling (video)..." else "Calling..."
+                        CallStatus.CONNECTING -> "Connecting call..."
+                        CallStatus.CONNECTED -> {
+                            val sec = if (callState.startedAtEpochMs > 0L) {
+                                ((System.currentTimeMillis() - callState.startedAtEpochMs) / 1000L).coerceAtLeast(0L)
+                            } else 0L
+                            val dur = "%02d:%02d".format(sec / 60L, sec % 60L)
+                            if (isVideoCall) "Ongoing video call · $dur" else "Ongoing voice call · $dur"
+                        }
+                        else -> ""
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = LoveSpacing.Space100, vertical = 2.dp)
+                            .clip(RoundedCornerShape(LoveRadius.R16))
+                            .background(colors.success.copy(alpha = 0.18f))
+                            .border(1.dp, colors.success.copy(alpha = 0.55f), RoundedCornerShape(LoveRadius.R16))
+                            .clickable {
+                                tapFeedback()
+                                if (isRingingIn) repository.acceptIncomingCall() else repository.callManager.setMinimizedPip(false)
+                            }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+                            Box(
+                                modifier = Modifier
+                                    .size(9.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.success),
+                            )
+                            LoveIcon(
+                                iconRes = if (isVideoCall) LoveIcons.Video else LoveIcons.Phone,
+                                contentDescription = null,
+                                tint = colors.success,
+                                size = 16.dp,
+                            )
+                            Text(
+                                text = callLabel,
+                                style = LoveTheme.type.caption3,
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(LoveRadius.Full))
+                                .background(colors.success)
+                                .padding(horizontal = 12.dp, vertical = 5.dp),
+                        ) {
+                            Text(
+                                text = if (isRingingIn) "Join" else "Return",
+                                style = LoveTheme.type.caption4,
+                                color = Color.Black,
+                            )
+                        }
+                    }
+                }
+
                 // Messages Stream
                 if (messages.isEmpty()) {
                     Box(
@@ -678,8 +816,8 @@ fun ChatScreen(
                                         ) { reactingMessageId = null }
                                     } else m
                                 },
-                            contentPadding = PaddingValues(horizontal = LoveSpacing.Space200, vertical = LoveSpacing.Space100),
-                            verticalArrangement = Arrangement.spacedBy(LoveSpacing.Space100),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(LoveSpacing.Space75, Alignment.Bottom),
                         ) {
                             items(timelineItems, key = { it.stableKey }) { entry ->
                                 when (entry) {
@@ -737,7 +875,14 @@ fun ChatScreen(
                                             },
                                             onStartReply = {
                                                 reactingMessageId = null
+                                                editingMessage = null
                                                 replyingToMessage = msg
+                                            },
+                                            onStartEdit = {
+                                                reactingMessageId = null
+                                                replyingToMessage = null
+                                                editingMessage = msg
+                                                composerText = msg.bodyText
                                             },
                                             onBumpMessage = {
                                                 reactingMessageId = null
@@ -747,6 +892,65 @@ fun ChatScreen(
                                                 reactingMessageId = null
                                                 scope.launch { repository.togglePinMessage(msg.id) }
                                             },
+                                            isPlayingVoice = playingVoiceMsgId == msg.id,
+                                            voicePlayProgress = if (playingVoiceMsgId == msg.id) voicePlayProgress else 0f,
+                                            onToggleVoicePlay = {
+                                                val vId = msg.vaultItemId
+                                                if (vId.isNullOrBlank()) return@ChatBubbleItem
+                                                if (playingVoiceMsgId == msg.id) {
+                                                    runCatching { activeVoicePlayer?.stop(); activeVoicePlayer?.release() }
+                                                    activeVoicePlayer = null
+                                                    playingVoiceMsgId = null
+                                                } else {
+                                                    runCatching { activeVoicePlayer?.stop(); activeVoicePlayer?.release() }
+                                                    activeVoicePlayer = null
+                                                    playingVoiceMsgId = msg.id
+                                                    voicePlayProgress = 0f
+                                                    scope.launch {
+                                                        val audioBytes = repository.getPlayableVoiceBytes(vId)
+                                                        if (playingVoiceMsgId != msg.id) return@launch
+                                                        if (audioBytes == null || audioBytes.isEmpty()) {
+                                                            playingVoiceMsgId = null
+                                                            repository.showTopToast("Voice note still syncing...", isError = true)
+                                                        } else {
+                                                            var mp: MediaPlayer? = null
+                                                            val prepared = withContext(Dispatchers.IO) {
+                                                                runCatching {
+                                                                    MediaPlayer().apply {
+                                                                        mp = this
+                                                                        setDataSource(object : MediaDataSource() {
+                                                                            override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
+                                                                                if (position >= audioBytes.size) return -1
+                                                                                val remaining = (audioBytes.size - position).toInt()
+                                                                                val count = minOf(size, remaining)
+                                                                                System.arraycopy(audioBytes, position.toInt(), buffer, offset, count)
+                                                                                return count
+                                                                            }
+                                                                            override fun getSize(): Long = audioBytes.size.toLong()
+                                                                            override fun close() = Unit
+                                                                        })
+                                                                        prepare()
+                                                                    }
+                                                                }.getOrNull()
+                                                            }
+                                                            if (prepared == null || playingVoiceMsgId != msg.id) {
+                                                                runCatching { (prepared ?: mp)?.release() }
+                                                                if (playingVoiceMsgId == msg.id) playingVoiceMsgId = null
+                                                            } else {
+                                                                prepared.setOnCompletionListener {
+                                                                    playingVoiceMsgId = null
+                                                                    voicePlayProgress = 0f
+                                                                    runCatching { prepared.release() }
+                                                                    if (activeVoicePlayer === prepared) activeVoicePlayer = null
+                                                                }
+                                                                prepared.start()
+                                                                activeVoicePlayer = prepared
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            },
+                                            onCallBack = { callType -> repository.startCall(callType) },
                                             onJumpToMessage = { targetId ->
                                                 val targetIdx = timelineItems.indexOfFirst {
                                                     it is ChatTimelineItem.Bubble && it.message.id == targetId
@@ -1051,6 +1255,55 @@ fun ChatScreen(
                     }
                 }
 
+                // Active Editing Banner right above composer
+                AnimatedVisibility(
+                    visible = editingMessage != null,
+                    enter = expandVertically(tween(150)) + fadeIn(tween(140)),
+                    exit = shrinkVertically(tween(120)) + fadeOut(tween(110)),
+                ) {
+                    val editMsg = editingMessage
+                    if (editMsg != null) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = LoveSpacing.Space100)
+                                .padding(bottom = 4.dp)
+                                .clip(RoundedCornerShape(LoveRadius.R16))
+                                .background(colors.surfacePrimary.copy(alpha = 0.96f))
+                                .border(1.dp, colors.borderAction, RoundedCornerShape(LoveRadius.R16))
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                        ) {
+                            LoveIcon(iconRes = LoveIcons.Note, contentDescription = null, tint = colors.textAccent, size = 16.dp)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(text = "Editing message", style = LoveTheme.type.caption4, color = colors.textAccent)
+                                Text(
+                                    text = editMsg.bodyText,
+                                    style = LoveTheme.type.caption5,
+                                    color = colors.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.surfaceSecondary)
+                                    .clickable {
+                                        tapFeedback()
+                                        editingMessage = null
+                                        composerText = ""
+                                    },
+                            ) {
+                                LoveIcon(iconRes = LoveIcons.Close, contentDescription = "Cancel edit", tint = colors.textSecondary, size = 14.dp)
+                            }
+                        }
+                    }
+                }
+
                 // Active Swipe-to-Reply Banner right above composer
                 AnimatedVisibility(
                     visible = replyingToMessage != null,
@@ -1114,182 +1367,283 @@ fun ChatScreen(
                     }
                 }
 
-                // Seamless Rounded Floating Pill Composer with full Keyboard GIF ReceiveContent support!
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(LoveSpacing.Space50),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = LoveSpacing.Space100, vertical = LoveSpacing.Space75)
-                        .clip(RoundedCornerShape(LoveRadius.R24))
-                        .background(colors.surfacePrimary.copy(alpha = 0.96f))
-                        .border(1.dp, colors.borderPrimary, RoundedCornerShape(LoveRadius.R24))
-                        .padding(horizontal = LoveSpacing.Space75, vertical = LoveSpacing.Space75),
-                ) {
-                    // Filtered In-App Camera
-                    SpringRoundIconBtn(
-                        iconRes = LoveIcons.CameraPlus,
-                        contentDescription = "Camera",
-                        tint = colors.textAccent,
-                        containerColor = colors.surfaceAccentSubtle,
-                        borderColor = colors.borderAction,
-                        onClick = { tapFeedback(); onOpenCamera() },
-                    )
-
-                    // Gallery Photo / GIF / Video
-                    SpringRoundIconBtn(
-                        iconRes = LoveIcons.Images,
-                        contentDescription = "Pick photo, GIF or video",
-                        tint = colors.textPrimary,
-                        onClick = {
-                            tapFeedback()
-                            mediaPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
-                        },
-                    )
-
-                    // Real Meme & GIF tray toggle
-                    val gifBtnInteraction = remember { MutableInteractionSource() }
-                    val gifBtnPressed by gifBtnInteraction.collectIsPressedAsState()
-                    val gifBtnScale by animateFloatAsState(
-                        targetValue = if (gifBtnPressed && !reducedMotion) 0.90f else 1f,
-                        animationSpec = if (reducedMotion) tween(0) else spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium),
-                        label = "gif_btn_scale",
-                    )
-                    Box(
-                        contentAlignment = Alignment.Center,
+                // Seamless Rounded Floating Pill Composer with native LoveChatEditText (Keyboard GIFs) + Voice Recorder!
+                if (isRecordingVoice) {
+                    val recSec = ((recordingElapsedMs + 500L) / 1000L).coerceAtLeast(0L)
+                    val recLabel = "%d:%02d".format(recSec / 60L, recSec % 60L)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(LoveSpacing.Space75),
                         modifier = Modifier
-                            .size(44.dp)
-                            .graphicsLayer { scaleX = gifBtnScale; scaleY = gifBtnScale }
-                            .clip(CircleShape)
-                            .background(if (showGifTray) colors.actionPrimary else colors.surfaceSecondary)
-                            .clickable(
-                                interactionSource = gifBtnInteraction,
-                                indication = ripple(bounded = true, color = colors.textAccent),
-                            ) { tapFeedback(); showGifTray = !showGifTray },
-                    ) {
-                        Text(
-                            text = "GIF",
-                            style = LoveTheme.type.buttonXsm,
-                            color = if (showGifTray) colors.textOnAction else colors.textPrimary,
-                        )
-                    }
-
-                    // View-Once toggle
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(if (viewOnceEnabled) colors.surfaceAccentSubtle else Color.Transparent)
-                            .clickable { tapFeedback(); viewOnceEnabled = !viewOnceEnabled },
-                    ) {
-                        LoveIcon(
-                            iconRes = if (viewOnceEnabled) LoveIcons.EyeSlash else LoveIcons.Eye,
-                            contentDescription = "View once",
-                            tint = if (viewOnceEnabled) colors.iconAccent else colors.iconSubtle,
-                            size = 18.dp,
-                        )
-                    }
-
-                    // Smooth Rounded Message Input Field supporting Gboard / Samsung Keyboard / SwiftKey GIFs & stickers!
-                    Box(
-                        contentAlignment = Alignment.CenterStart,
-                        modifier = Modifier
-                            .weight(1f)
-                            .defaultMinSize(minHeight = 44.dp)
-                            .clip(RoundedCornerShape(LoveRadius.Full))
-                            .background(colors.surfaceSecondary)
+                            .fillMaxWidth()
+                            .padding(horizontal = LoveSpacing.Space100, vertical = 4.dp)
+                            .clip(RoundedCornerShape(LoveRadius.R24))
+                            .background(colors.surfacePrimary.copy(alpha = 0.96f))
+                            .border(1.5.dp, colors.error.copy(alpha = 0.7f), RoundedCornerShape(LoveRadius.R24))
                             .padding(horizontal = LoveSpacing.Space100, vertical = LoveSpacing.Space75),
                     ) {
-                        if (composerState.text.isEmpty()) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(colors.surfaceSecondary)
+                                .clickable {
+                                    tapFeedback()
+                                    voiceRecorder.cancel()
+                                    isRecordingVoice = false
+                                },
+                        ) {
+                            LoveIcon(iconRes = LoveIcons.Trash, contentDescription = "Cancel voice note", tint = colors.error, size = 18.dp)
+                        }
+                        Box(modifier = Modifier.size(10.dp).clip(CircleShape).background(colors.error))
+                        Text(text = recLabel, style = LoveTheme.type.monoBody, color = colors.textPrimary)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            modifier = Modifier.weight(1f).height(26.dp),
+                        ) {
+                            for (bar in 0 until 16) {
+                                val factor = ((sin(bar * 0.8f + recordingElapsedMs / 160f) + 1f) * 0.5f)
+                                val h = (6f + 18f * recordingAmp * (0.4f + 0.6f * factor)).dp
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(h)
+                                        .clip(RoundedCornerShape(LoveRadius.Full))
+                                        .background(colors.actionPrimary),
+                                )
+                            }
+                        }
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .background(colors.actionPrimary)
+                                .clickable {
+                                    tapFeedback()
+                                    isRecordingVoice = false
+                                    val recorded = voiceRecorder.stop()
+                                    if (recorded != null) {
+                                        scope.launch {
+                                            repository.sendVoiceMessage(recorded.first, recorded.second)
+                                        }
+                                    } else {
+                                        repository.showTopToast("Hold or speak slightly longer", isError = true)
+                                    }
+                                },
+                        ) {
+                            LoveIcon(iconRes = LoveIcons.Send, contentDescription = "Send voice note", tint = colors.textOnAction, size = 20.dp)
+                        }
+                    }
+                } else {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(LoveSpacing.Space50),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = LoveSpacing.Space100, vertical = 4.dp)
+                            .clip(RoundedCornerShape(LoveRadius.R24))
+                            .background(colors.surfacePrimary.copy(alpha = 0.96f))
+                            .border(1.dp, colors.borderPrimary, RoundedCornerShape(LoveRadius.R24))
+                            .padding(horizontal = LoveSpacing.Space75, vertical = LoveSpacing.Space75),
+                    ) {
+                        // Filtered In-App Camera
+                        SpringRoundIconBtn(
+                            iconRes = LoveIcons.CameraPlus,
+                            contentDescription = "Camera",
+                            tint = colors.textAccent,
+                            containerColor = colors.surfaceAccentSubtle,
+                            borderColor = colors.borderAction,
+                            onClick = { tapFeedback(); onOpenCamera() },
+                        )
+
+                        // Gallery Photo / GIF / Video
+                        SpringRoundIconBtn(
+                            iconRes = LoveIcons.Images,
+                            contentDescription = "Pick photo, GIF or video",
+                            tint = colors.textPrimary,
+                            onClick = {
+                                tapFeedback()
+                                mediaPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                            },
+                        )
+
+                        // Real Meme & GIF tray toggle
+                        val gifBtnInteraction = remember { MutableInteractionSource() }
+                        val gifBtnPressed by gifBtnInteraction.collectIsPressedAsState()
+                        val gifBtnScale by animateFloatAsState(
+                            targetValue = if (gifBtnPressed && !reducedMotion) 0.90f else 1f,
+                            animationSpec = if (reducedMotion) tween(0) else spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium),
+                            label = "gif_btn_scale",
+                        )
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(40.dp)
+                                .graphicsLayer { scaleX = gifBtnScale; scaleY = gifBtnScale }
+                                .clip(CircleShape)
+                                .background(if (showGifTray) colors.actionPrimary else colors.surfaceSecondary)
+                                .clickable(
+                                    interactionSource = gifBtnInteraction,
+                                    indication = ripple(bounded = true, color = colors.textAccent),
+                                ) { tapFeedback(); showGifTray = !showGifTray },
+                        ) {
                             Text(
-                                text = if (viewOnceEnabled) "View once..." else "Message or GIF...",
-                                style = LoveTheme.type.body5,
-                                color = colors.textTertiary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                                text = "GIF",
+                                style = LoveTheme.type.buttonXsm,
+                                color = if (showGifTray) colors.textOnAction else colors.textPrimary,
                             )
                         }
-                        BasicTextField(
-                            state = composerState,
-                            textStyle = LoveTheme.type.body5.copy(color = colors.textPrimary),
-                            cursorBrush = SolidColor(colors.actionPrimary),
-                            lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 4),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .contentReceiver(keyboardMediaReceiver),
-                        )
-                    }
 
-                    // Morphing Animated Send Arrow / Quick Heart button
-                    val hasText = composerState.text.toString().isNotBlank()
-                    val sendInteraction = remember { MutableInteractionSource() }
-                    val sendPressed by sendInteraction.collectIsPressedAsState()
-                    val sendScale by animateFloatAsState(
-                        targetValue = if (sendPressed && !reducedMotion) 0.88f else 1f,
-                        animationSpec = if (reducedMotion) tween(0) else spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium),
-                        label = "send_btn_scale",
-                    )
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(44.dp)
-                            .graphicsLayer { scaleX = sendScale; scaleY = sendScale }
-                            .clip(CircleShape)
-                            .background(colors.actionPrimary)
-                            .clickable(
-                                interactionSource = sendInteraction,
-                                indication = ripple(bounded = true, color = colors.textOnAction),
-                            ) {
-                                if (hasText) {
-                                    val textToSend = composerState.text.toString()
-                                    val replyRef = replyingToMessage
-                                    composerState.clearText()
-                                    replyingToMessage = null
-                                    scope.launch {
-                                        val replySender = replyRef?.let { if (it.isFromMe) profile.myName else profile.partnerName }
-                                        val replyPreview = replyRef?.let {
-                                            when (it.msgType) {
-                                                "gif", "gif_vault" -> "GIF"
-                                                "photo" -> it.bodyText.ifBlank { "Photo" }
-                                                "video" -> it.bodyText.ifBlank { "Video" }
-                                                else -> it.bodyText.take(100)
+                        // Native AppCompatEditText supporting Gboard / HiOS / Samsung Keyboard GIFs & Stickers!
+                        val textArgb = colors.textPrimary.toArgb()
+                        val hintArgb = colors.textTertiary.toArgb()
+                        val hintLabel = if (viewOnceEnabled) "View once..." else "Message or GIF..."
+                        Box(
+                            contentAlignment = Alignment.CenterStart,
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 42.dp)
+                                .clip(RoundedCornerShape(LoveRadius.Full))
+                                .background(colors.surfaceSecondary)
+                                .padding(horizontal = LoveSpacing.Space100, vertical = LoveSpacing.Space50),
+                        ) {
+                            AndroidView(
+                                factory = { ctx ->
+                                    LoveChatEditText(ctx).apply {
+                                        mediaScope = scope
+                                        setTextColor(textArgb)
+                                        setHintTextColor(hintArgb)
+                                        hint = hintLabel
+                                        onTextChangedCallback = { updated ->
+                                            composerText = updated
+                                        }
+                                        onReceiveKeyboardMedia = { bytes, mime ->
+                                            scope.launch {
+                                                runCatching {
+                                                    val sentAnimated = repository.sendKeyboardMediaBytes(bytes, mime, viewOnce = latestViewOnce)
+                                                    viewOnceEnabled = false
+                                                    burstEmoji = "✨"
+                                                    repository.showTopToast(
+                                                        if (sentAnimated) "Sent GIF to $latestPartnerName" else "Sent photo to $latestPartnerName",
+                                                    )
+                                                }.onFailure {
+                                                    repository.showTopToast("Could not send keyboard media", isError = true)
+                                                }
                                             }
                                         }
-                                        repository.sendTextMessage(
-                                            text = textToSend,
-                                            viewOnce = viewOnceEnabled,
-                                            replyToId = replyRef?.id,
-                                            replyToSender = replySender,
-                                            replyToSnippet = replyPreview,
-                                        )
-                                        viewOnceEnabled = false
                                     }
-                                } else {
-                                    burstEmoji = "❤️"
-                                    scope.launch {
-                                        repository.sendGifMessage(
-                                            gifUrl = "https://fonts.gstatic.com/s/e/notoemoji/latest/1f493/512.webp",
-                                            label = "Love you",
-                                        )
-                                    }
-                                }
-                            },
-                    ) {
-                        AnimatedContent(
-                            targetState = hasText,
-                            transitionSpec = {
-                                (scaleIn(spring(Spring.DampingRatioMediumBouncy)) + fadeIn(tween(120))) togetherWith
-                                    (scaleOut(tween(90)) + fadeOut(tween(90)))
-                            },
-                            label = "send_icon_morph",
-                        ) { showArrow ->
-                            LoveIcon(
-                                iconRes = if (showArrow) LoveIcons.Send else LoveIcons.Heart,
-                                contentDescription = if (showArrow) "Send message" else "Send heart",
-                                tint = colors.textOnAction,
-                                size = 20.dp,
+                                },
+                                update = { view ->
+                                    view.setTextColor(textArgb)
+                                    view.setHintTextColor(hintArgb)
+                                    if (view.hint?.toString() != hintLabel) view.hint = hintLabel
+                                    view.setTextSafely(composerText)
+                                },
+                                modifier = Modifier.fillMaxWidth(),
                             )
+                        }
+
+                        val hasText = composerText.isNotBlank()
+                        if (!hasText && editingMessage == null) {
+                            // Voice message Mic button
+                            SpringRoundIconBtn(
+                                iconRes = LoveIcons.Microphone,
+                                contentDescription = "Record voice message",
+                                tint = colors.textAccent,
+                                onClick = {
+                                    tapFeedback()
+                                    val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                                    if (granted) {
+                                        if (voiceRecorder.start()) {
+                                            isRecordingVoice = true
+                                            recordingElapsedMs = 0L
+                                        }
+                                    } else {
+                                        micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                    }
+                                },
+                            )
+                        }
+
+                        // Morphing Animated Send Arrow / Save Edit / Quick Heart button
+                        val sendInteraction = remember { MutableInteractionSource() }
+                        val sendPressed by sendInteraction.collectIsPressedAsState()
+                        val sendScale by animateFloatAsState(
+                            targetValue = if (sendPressed && !reducedMotion) 0.88f else 1f,
+                            animationSpec = if (reducedMotion) tween(0) else spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium),
+                            label = "send_btn_scale",
+                        )
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(44.dp)
+                                .graphicsLayer { scaleX = sendScale; scaleY = sendScale }
+                                .clip(CircleShape)
+                                .background(colors.actionPrimary)
+                                .clickable(
+                                    interactionSource = sendInteraction,
+                                    indication = ripple(bounded = true, color = colors.textOnAction),
+                                ) {
+                                    if (hasText) {
+                                        val textToSend = composerText
+                                        val editTarget = editingMessage
+                                        val replyRef = replyingToMessage
+                                        composerText = ""
+                                        editingMessage = null
+                                        replyingToMessage = null
+                                        scope.launch {
+                                            if (editTarget != null) {
+                                                repository.editTextMessage(editTarget.id, textToSend)
+                                            } else {
+                                                val replySender = replyRef?.let { if (it.isFromMe) profile.myName else profile.partnerName }
+                                                val replyPreview = replyRef?.let {
+                                                    when (it.msgType) {
+                                                        "gif", "gif_vault" -> "GIF"
+                                                        "photo" -> it.bodyText.ifBlank { "Photo" }
+                                                        "video" -> it.bodyText.ifBlank { "Video" }
+                                                        "voice" -> "Voice message"
+                                                        else -> it.bodyText.take(100)
+                                                    }
+                                                }
+                                                repository.sendTextMessage(
+                                                    text = textToSend,
+                                                    viewOnce = viewOnceEnabled,
+                                                    replyToId = replyRef?.id,
+                                                    replyToSender = replySender,
+                                                    replyToSnippet = replyPreview,
+                                                )
+                                                viewOnceEnabled = false
+                                            }
+                                        }
+                                    } else {
+                                        burstEmoji = "❤️"
+                                        scope.launch {
+                                            repository.sendGifMessage(
+                                                gifUrl = "https://fonts.gstatic.com/s/e/notoemoji/latest/1f493/512.webp",
+                                                label = "Love you",
+                                            )
+                                        }
+                                    }
+                                },
+                        ) {
+                            AnimatedContent(
+                                targetState = hasText,
+                                transitionSpec = {
+                                    (scaleIn(spring(Spring.DampingRatioMediumBouncy)) + fadeIn(tween(120))) togetherWith
+                                        (scaleOut(tween(90)) + fadeOut(tween(90)))
+                                },
+                                label = "send_icon_morph",
+                            ) { showArrow ->
+                                LoveIcon(
+                                    iconRes = if (showArrow) LoveIcons.Send else LoveIcons.Heart,
+                                    contentDescription = if (showArrow) "Send message" else "Send heart",
+                                    tint = colors.textOnAction,
+                                    size = 20.dp,
+                                )
+                            }
                         }
                     }
                 }
@@ -1734,8 +2088,13 @@ private fun ChatBubbleItem(
     onSelectReaction: (String) -> Unit,
     onOpenCustomReactionPicker: () -> Unit,
     onStartReply: () -> Unit,
+    onStartEdit: () -> Unit,
     onBumpMessage: () -> Unit,
     onTogglePin: () -> Unit,
+    isPlayingVoice: Boolean,
+    voicePlayProgress: Float,
+    onToggleVoicePlay: () -> Unit,
+    onCallBack: (CallType) -> Unit,
     onJumpToMessage: (String) -> Unit,
     onOpenMedia: () -> Unit,
 ) {
@@ -1860,7 +2219,14 @@ private fun ChatBubbleItem(
                         label = "Reply",
                         onClick = onStartReply,
                     )
-                    if (!message.viewOnce) {
+                    if (message.isFromMe && (message.msgType == "text" || message.msgType == "bump")) {
+                        ChatActionMiniPill(
+                            iconRes = LoveIcons.Note,
+                            label = "Edit",
+                            onClick = onStartEdit,
+                        )
+                    }
+                    if (!message.viewOnce && message.msgType != "call_log") {
                         ChatActionMiniPill(
                             iconRes = LoveIcons.Sparkle,
                             label = "Bump",
@@ -2100,6 +2466,109 @@ private fun ChatBubbleItem(
                                 }
                             }
                         }
+                        message.msgType == "call_log" -> {
+                            val parts = message.bodyText.split("|")
+                            val cType = runCatching { CallType.valueOf(parts.getOrNull(0) ?: "VOICE") }.getOrDefault(CallType.VOICE)
+                            val outcome = parts.getOrNull(1) ?: "COMPLETED"
+                            val durSec = parts.getOrNull(2)?.toLongOrNull() ?: 0L
+                            val isMissed = outcome == "MISSED" || outcome == "NO_ANSWER"
+                            val isMissedIncoming = isMissed && !message.isFromMe
+                            val titleText = when {
+                                isMissed && cType == CallType.VIDEO -> "Missed video call"
+                                isMissed -> "Missed voice call"
+                                cType == CallType.VIDEO -> "Video call"
+                                else -> "Voice call"
+                            }
+                            val subText = when {
+                                durSec > 0L -> {
+                                    val m = durSec / 60L
+                                    val s = durSec % 60L
+                                    if (m > 0L) "${m}m ${s}s" else "${s}s"
+                                }
+                                isMissedIncoming -> "Tap to call back"
+                                else -> "No answer"
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(CircleShape)
+                                        .background(if (isMissed) colors.error.copy(alpha = 0.18f) else colors.success.copy(alpha = 0.18f)),
+                                ) {
+                                    LoveIcon(
+                                        iconRes = if (cType == CallType.VIDEO) LoveIcons.Video else LoveIcons.Phone,
+                                        contentDescription = null,
+                                        tint = if (isMissed) colors.error else colors.success,
+                                        size = 20.dp,
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(text = titleText, style = LoveTheme.type.title4, color = colors.textPrimary)
+                                    Text(text = subText, style = LoveTheme.type.caption5, color = colors.textSecondary)
+                                }
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(LoveRadius.Full))
+                                        .background(colors.surfaceSecondary)
+                                        .border(1.dp, colors.borderAction, RoundedCornerShape(LoveRadius.Full))
+                                        .clickable { onCallBack(cType) }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                ) {
+                                    Text(text = "Call back", style = LoveTheme.type.caption4, color = colors.textAccent)
+                                }
+                            }
+                        }
+                        message.msgType == "voice" -> {
+                            val parts = message.bodyText.split("|")
+                            val durLabel = parts.firstOrNull()?.substringAfter("· ")?.trim().orEmpty().ifBlank { "0:03" }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(CircleShape)
+                                        .background(colors.actionPrimary)
+                                        .clickable { onToggleVoicePlay() },
+                                ) {
+                                    LoveIcon(
+                                        iconRes = if (isPlayingVoice) LoveIcons.SpeakerHigh else LoveIcons.MusicNotes,
+                                        contentDescription = if (isPlayingVoice) "Pause voice note" else "Play voice note",
+                                        tint = colors.textOnAction,
+                                        size = 18.dp,
+                                    )
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.5.dp),
+                                    modifier = Modifier.weight(1f).height(26.dp),
+                                ) {
+                                    val barCount = 18
+                                    for (i in 0 until barCount) {
+                                        val frac = i.toFloat() / barCount.toFloat()
+                                        val filled = isPlayingVoice && frac <= voicePlayProgress
+                                        val barH = (8 + ((i * 7 + message.id.hashCode().let { abs(it) }) % 16)).dp
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(barH)
+                                                .clip(RoundedCornerShape(LoveRadius.Full))
+                                                .background(if (filled) colors.actionPrimary else colors.textTertiary.copy(alpha = 0.45f)),
+                                        )
+                                    }
+                                }
+                                Text(text = durLabel, style = LoveTheme.type.monoCaption, color = colors.textSecondary)
+                            }
+                        }
                         isMedia || (isEncryptedGif && message.viewOnce) -> {
                             val opened = message.viewOnce && message.viewedAtEpochMs != null
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2186,6 +2655,9 @@ private fun ChatBubbleItem(
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(text = timeStr, style = LoveTheme.type.monoCaption, color = colors.textTertiary)
+                            if (message.editedAtEpochMs > 0L) {
+                                Text(text = "· edited", style = LoveTheme.type.caption5, color = colors.textTertiary)
+                            }
                             if (isPinned) {
                                 Text(text = "★ pinned", style = LoveTheme.type.caption5, color = colors.textAccent)
                             }

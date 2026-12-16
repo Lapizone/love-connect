@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -176,13 +177,20 @@ fun HealthScreen(
     val periodStarts = remember(periodDates) {
         periodDates.sorted().filter { d -> !periodDates.contains(d.minusDays(1)) }
     }
-    val forecast = remember(periodStarts, selectedDate) {
-        CyclePredictionEngine.forecast(periodStarts, selectedDate)
+    val suppressOvulation = pillSchedule != null && profile.suppressOvulationOnPills
+    val forecast = remember(periodStarts, selectedDate, suppressOvulation) {
+        CyclePredictionEngine.forecast(
+            periodStartDates = periodStarts,
+            today = selectedDate,
+            suppressOvulation = suppressOvulation,
+        )
     }
 
-    val isSelectedFertile = forecast != null &&
-        !selectedDate.isBefore(forecast.fertileWindowStart) &&
-        !selectedDate.isAfter(forecast.fertileWindowEnd)
+    val fertileStart = forecast?.fertileWindowStart
+    val fertileEnd = forecast?.fertileWindowEnd
+    val isSelectedFertile = fertileStart != null && fertileEnd != null &&
+        !selectedDate.isBefore(fertileStart) &&
+        !selectedDate.isAfter(fertileEnd)
 
     val selectedIntimacyCount = selectedLog?.intimacyCount ?: 0
     val last30IntimacyTotal = remember(healthLogs) { healthLogs.take(30).sumOf { it.intimacyCount } }
@@ -199,6 +207,7 @@ fun HealthScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = LoveSpacing.Space200)
                 .padding(top = LoveSpacing.Space200, bottom = 104.dp),
@@ -257,7 +266,7 @@ fun HealthScreen(
                         val isSel = d == selectedDate
                         val isToday = d == today
                         val isPer = d in periodDates
-                        val isFert = forecast != null && !d.isBefore(forecast.fertileWindowStart) && !d.isAfter(forecast.fertileWindowEnd)
+                        val isFert = fertileStart != null && fertileEnd != null && !d.isBefore(fertileStart) && !d.isAfter(fertileEnd)
                         val hasInt = (logsByDate[d.toString()]?.intimacyCount ?: 0) > 0
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -335,6 +344,7 @@ fun HealthScreen(
                         val phaseTone = when (forecast.phase) {
                             CyclePhase.MENSTRUAL -> colors.periodTone
                             CyclePhase.OVULATORY -> colors.fertileTone
+                            CyclePhase.PILL_ACTIVE -> colors.actionPrimary
                             CyclePhase.FOLLICULAR -> colors.textAccent
                             CyclePhase.LUTEAL -> colors.warning
                         }
@@ -367,26 +377,39 @@ fun HealthScreen(
                                     size = arcSize,
                                     style = Stroke(width = strokeW, cap = StrokeCap.Round),
                                 )
-                                // Fertile arc (approx ovulation - 5 .. ovulation + 1)
-                                val ovDay = (avgLen - 14).coerceIn(8, avgLen - 4)
-                                val fertStartDay = (ovDay - 5).coerceAtLeast(6)
-                                drawArc(
-                                    color = colors.fertileTone,
-                                    startAngle = -90f + fertStartDay * degPerDay,
-                                    sweepAngle = (6f * degPerDay - 4f).coerceAtLeast(18f),
-                                    useCenter = false,
-                                    topLeft = topLeft,
-                                    size = arcSize,
-                                    style = Stroke(width = strokeW, cap = StrokeCap.Round),
-                                )
-                                // Ovulation precision dot
-                                val ovRad = Math.toRadians((-90f + ovDay * degPerDay).toDouble())
                                 val r = arcSize.width / 2f
                                 val cx = size.width / 2f
                                 val cy = size.height / 2f
-                                val ovPos = Offset(cx + (cos(ovRad) * r).toFloat(), cy + (sin(ovRad) * r).toFloat())
-                                drawCircle(color = colors.surfacePrimary, radius = 7.dp.toPx(), center = ovPos)
-                                drawCircle(color = colors.fertileTone, radius = 4.5.dp.toPx(), center = ovPos)
+                                if (!forecast.ovulationSuppressed) {
+                                    // Fertile arc (approx ovulation - 5 .. ovulation + 1)
+                                    val ovDay = (avgLen - 14).coerceIn(8, avgLen - 4)
+                                    val fertStartDay = (ovDay - 5).coerceAtLeast(6)
+                                    drawArc(
+                                        color = colors.fertileTone,
+                                        startAngle = -90f + fertStartDay * degPerDay,
+                                        sweepAngle = (6f * degPerDay - 4f).coerceAtLeast(18f),
+                                        useCenter = false,
+                                        topLeft = topLeft,
+                                        size = arcSize,
+                                        style = Stroke(width = strokeW, cap = StrokeCap.Round),
+                                    )
+                                    // Ovulation precision dot
+                                    val ovRad = Math.toRadians((-90f + ovDay * degPerDay).toDouble())
+                                    val ovPos = Offset(cx + (cos(ovRad) * r).toFloat(), cy + (sin(ovRad) * r).toFloat())
+                                    drawCircle(color = colors.surfacePrimary, radius = 7.dp.toPx(), center = ovPos)
+                                    drawCircle(color = colors.fertileTone, radius = 4.5.dp.toPx(), center = ovPos)
+                                } else {
+                                    // Hormonal pill-protection arc
+                                    drawArc(
+                                        color = colors.actionPrimary.copy(alpha = 0.45f),
+                                        startAngle = -90f + 5f * degPerDay,
+                                        sweepAngle = ((avgLen - 7) * degPerDay).coerceAtLeast(40f),
+                                        useCenter = false,
+                                        topLeft = topLeft,
+                                        size = arcSize,
+                                        style = Stroke(width = strokeW, cap = StrokeCap.Round),
+                                    )
+                                }
 
                                 // Current cycle day knob
                                 val curRad = Math.toRadians(dayAngle.toDouble())
@@ -487,13 +510,24 @@ fun HealthScreen(
                 if (forecast != null) {
                     Spacer(modifier = Modifier.height(LoveSpacing.Space100))
                     Row(horizontalArrangement = Arrangement.spacedBy(LoveSpacing.Space75), modifier = Modifier.fillMaxWidth()) {
-                        CycleDateMiniTile(
-                            iconRes = LoveIcons.Sparkle,
-                            tone = colors.fertileTone,
-                            label = "Ovulation est.",
-                            dateText = forecast.estimatedOvulationDate.format(SHORT_DATE_FMT),
-                            modifier = Modifier.weight(1f),
-                        )
+                        val estOv = forecast.estimatedOvulationDate
+                        if (forecast.ovulationSuppressed || estOv == null) {
+                            CycleDateMiniTile(
+                                iconRes = LoveIcons.ShieldCheck,
+                                tone = colors.actionPrimary,
+                                label = "Pill protection",
+                                dateText = "${takenDates.size} logged",
+                                modifier = Modifier.weight(1f),
+                            )
+                        } else {
+                            CycleDateMiniTile(
+                                iconRes = LoveIcons.Sparkle,
+                                tone = colors.fertileTone,
+                                label = "Ovulation est.",
+                                dateText = estOv.format(SHORT_DATE_FMT),
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                         CycleDateMiniTile(
                             iconRes = LoveIcons.Drop,
                             tone = colors.periodTone,
@@ -1060,6 +1094,20 @@ fun HealthScreen(
                     Text(text = previewCopy, style = LoveTheme.type.caption4, color = colors.textSecondary)
                 }
             }
+
+            // 6. MISSED-PILL QUICK GUIDE
+            LoveCard(outerRadius = LoveRadius.R24, modifier = Modifier.fillMaxWidth()) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(LoveSpacing.Space75)) {
+                    LoveIcon(iconRes = LoveIcons.ShieldCheck, contentDescription = null, tint = colors.actionPrimary, size = 18.dp)
+                    Text(text = "Missed-pill quick guide", style = LoveTheme.type.title3, color = colors.textPrimary)
+                }
+                Spacer(modifier = Modifier.height(LoveSpacing.Space75))
+                Text(
+                    text = "If 1 active pill is late (<24h): take it as soon as you remember and take the next one at your usual time. If 2+ active pills are missed, take the most recent pill now and use backup protection for 7 days.",
+                    style = LoveTheme.type.body6,
+                    color = colors.textSecondary,
+                )
+            }
         }
     }
 
@@ -1081,6 +1129,20 @@ fun HealthScreen(
         PillAlarmConfigDialog(
             schedule = pillSchedule,
             partnerName = profile.partnerName,
+            suppressOvulationOnPills = profile.suppressOvulationOnPills,
+            onToggleSuppressOvulation = { enabled ->
+                scope.launch { repository.setSuppressOvulationOnPills(enabled) }
+            },
+            onTestLockscreenAlarm = {
+                val testIntent = Intent(context, PillAlarmActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    putExtra(PillAlarmReceiver.EXTRA_PILL_NAME, pillSchedule?.name ?: "Daily pill")
+                    putExtra(PillAlarmReceiver.EXTRA_SNOOZE_MIN, pillSchedule?.snoozeMinutes ?: 15)
+                    putExtra(PillAlarmReceiver.EXTRA_URGENT, true)
+                    putExtra(PillAlarmReceiver.EXTRA_DISCREET, pillSchedule?.discreetNotification ?: false)
+                }
+                runCatching { context.startActivity(testIntent) }
+            },
             onDismiss = { showPillConfigDialog = false },
             onSave = { updated ->
                 showPillConfigDialog = false
@@ -1131,6 +1193,9 @@ private fun CycleDateMiniTile(
 private fun PillAlarmConfigDialog(
     schedule: PillScheduleEntity?,
     partnerName: String,
+    suppressOvulationOnPills: Boolean,
+    onToggleSuppressOvulation: (Boolean) -> Unit,
+    onTestLockscreenAlarm: () -> Unit,
     onDismiss: () -> Unit,
     onSave: (PillScheduleEntity) -> Unit,
     onResetPackIntakes: (String) -> Unit,
@@ -1261,6 +1326,26 @@ private fun PillAlarmConfigDialog(
                 }
                 Switch(checked = partnerBackup, onCheckedChange = { partnerBackup = it })
             }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(text = "Pills suppress ovulation", style = LoveTheme.type.title4, color = colors.textPrimary)
+                    Text(text = "Hides fertile window & ovulation phase while on active pills", style = LoveTheme.type.caption5, color = colors.textSecondary)
+                }
+                Switch(checked = suppressOvulationOnPills, onCheckedChange = onToggleSuppressOvulation)
+            }
+
+            LoveButton(
+                text = "Test lockscreen alarm",
+                leadingIcon = LoveIcons.Bell,
+                variant = LoveButtonVariant.Secondary,
+                onClick = onTestLockscreenAlarm,
+                modifier = Modifier.fillMaxWidth(),
+            )
 
             LoveButton(
                 text = "Start fresh pack (clear checks)",

@@ -5,12 +5,23 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
+import android.graphics.Rect
 import android.media.AudioAttributes
 import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
 import androidx.core.app.NotificationCompat
+import androidx.core.app.Person
+import androidx.core.app.RemoteInput
+import androidx.core.graphics.drawable.IconCompat
 import com.loveconnect.core.common.model.PokePattern
+import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -26,9 +37,11 @@ class LoveNotificationManager(private val context: Context) {
         const val CHANNEL_REMINDERS = "love_connect_reminders_v2"
         const val CHANNEL_PARTNER_ACTIVITY = "love_connect_activity_v2"
         const val CHANNEL_PILL_URGENT = "love_connect_pill_urgent_v1"
+        const val ACTION_INLINE_REPLY = "com.loveconnect.app.ACTION_INLINE_REPLY"
+        const val EXTRA_REPLY_TEXT_KEY = "key_inline_reply"
+        const val NOTIF_ID_MESSAGE = 7103
         private const val NOTIF_ID_CALL = 7101
         private const val NOTIF_ID_POKE = 7102
-        private const val NOTIF_ID_MESSAGE = 7103
         private const val NOTIF_ID_REMINDER = 7104
         private val activityIdCounter = AtomicInteger(7200)
     }
@@ -155,11 +168,40 @@ class LoveNotificationManager(private val context: Context) {
         }
     }
 
-    fun notifyIncomingCall(partnerName: String, isVideo: Boolean, discreet: Boolean = true, silent: Boolean = false) {
+    private fun loadCircularAvatarBitmap(avatarPath: String): Bitmap? {
+        if (avatarPath.isBlank()) return null
+        return runCatching {
+            val f = File(avatarPath)
+            if (!f.exists() || f.length() == 0L) return null
+            val raw = BitmapFactory.decodeFile(f.absolutePath) ?: return null
+            val size = 128
+            val scaled = Bitmap.createScaledBitmap(raw, size, size, true)
+            val output = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(output)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+            val rect = Rect(0, 0, size, size)
+            canvas.drawARGB(0, 0, 0, 0)
+            canvas.drawCircle(size / 2f, size / 2f, size / 2f, paint)
+            paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
+            canvas.drawBitmap(scaled, rect, rect, paint)
+            if (scaled !== raw) scaled.recycle()
+            raw.recycle()
+            output
+        }.getOrNull()
+    }
+
+    fun notifyIncomingCall(
+        partnerName: String,
+        isVideo: Boolean,
+        discreet: Boolean = false,
+        silent: Boolean = false,
+        partnerAvatarPath: String = "",
+    ) {
         runCatching {
             val manager = context.getSystemService(NotificationManager::class.java) ?: return
             ensureChannels(manager)
             val pi = launchPendingIntent("home")
+            val avatarBmp = if (!discreet) loadCircularAvatarBitmap(partnerAvatarPath) else null
             val title = if (discreet) "Love Connect" else if (isVideo) "Incoming video call" else "Incoming voice call"
             val body = if (discreet) "Incoming call · Tap to open" else "$partnerName is calling you · Tap to answer"
             val notif = NotificationCompat.Builder(context, CHANNEL_CALLS)
@@ -173,6 +215,7 @@ class LoveNotificationManager(private val context: Context) {
                 .setAutoCancel(true)
                 .setOngoing(true)
                 .apply {
+                    if (avatarBmp != null) setLargeIcon(avatarBmp)
                     if (pi != null) {
                         setContentIntent(pi)
                         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE || manager.canUseFullScreenIntent()) {
@@ -191,7 +234,14 @@ class LoveNotificationManager(private val context: Context) {
         }
     }
 
-    fun notifyPoke(partnerName: String, pattern: PokePattern, whisper: String, discreet: Boolean, customSoundUri: String = "") {
+    fun notifyPoke(
+        partnerName: String,
+        pattern: PokePattern,
+        whisper: String,
+        discreet: Boolean,
+        customSoundUri: String = "",
+        partnerAvatarPath: String = "",
+    ) {
         runCatching {
             val manager = context.getSystemService(NotificationManager::class.java) ?: return
             val channelId = resolveDynamicChannel(
@@ -202,6 +252,7 @@ class LoveNotificationManager(private val context: Context) {
                 customSoundUri = customSoundUri,
             )
             val pi = launchPendingIntent("home")
+            val avatarBmp = if (!discreet) loadCircularAvatarBitmap(partnerAvatarPath) else null
             val title = if (discreet) "Love Connect" else "${pattern.label} from $partnerName"
             val body = when {
                 discreet -> "New pulse from your partner"
@@ -215,13 +266,22 @@ class LoveNotificationManager(private val context: Context) {
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setVisibility(if (discreet) NotificationCompat.VISIBILITY_PRIVATE else NotificationCompat.VISIBILITY_PUBLIC)
                 .setAutoCancel(true)
-                .apply { if (pi != null) setContentIntent(pi) }
+                .apply {
+                    if (avatarBmp != null) setLargeIcon(avatarBmp)
+                    if (pi != null) setContentIntent(pi)
+                }
                 .build()
             manager.notify(NOTIF_ID_POKE, notif)
         }
     }
 
-    fun notifyChatMessage(partnerName: String, preview: String, discreet: Boolean, customSoundUri: String = "") {
+    fun notifyChatMessage(
+        partnerName: String,
+        preview: String,
+        discreet: Boolean,
+        customSoundUri: String = "",
+        partnerAvatarPath: String = "",
+    ) {
         runCatching {
             val manager = context.getSystemService(NotificationManager::class.java) ?: return
             val channelId = resolveDynamicChannel(
@@ -232,16 +292,50 @@ class LoveNotificationManager(private val context: Context) {
                 customSoundUri = customSoundUri,
             )
             val pi = launchPendingIntent("chat")
-            val notif = NotificationCompat.Builder(context, channelId)
+            val avatarBmp = if (!discreet) loadCircularAvatarBitmap(partnerAvatarPath) else null
+            val builder = NotificationCompat.Builder(context, channelId)
                 .setSmallIcon(android.R.drawable.sym_action_chat)
                 .setContentTitle(if (discreet) "Love Connect" else partnerName)
-                .setContentText(if (discreet) "New message from your partner" else preview.take(120))
+                .setContentText(if (discreet) "New message from your partner" else preview.take(200))
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setVisibility(if (discreet) NotificationCompat.VISIBILITY_PRIVATE else NotificationCompat.VISIBILITY_PUBLIC)
                 .setAutoCancel(true)
-                .apply { if (pi != null) setContentIntent(pi) }
-                .build()
-            manager.notify(NOTIF_ID_MESSAGE, notif)
+                .apply {
+                    if (pi != null) setContentIntent(pi)
+                    if (avatarBmp != null) setLargeIcon(avatarBmp)
+                    if (!discreet) {
+                        val mePerson = Person.Builder().setName("You").build()
+                        val partnerPerson = Person.Builder()
+                            .setName(partnerName)
+                            .apply { if (avatarBmp != null) setIcon(IconCompat.createWithBitmap(avatarBmp)) }
+                            .build()
+                        setStyle(
+                            NotificationCompat.MessagingStyle(mePerson)
+                                .addMessage(preview.take(240), System.currentTimeMillis(), partnerPerson),
+                        )
+                        val remoteInput = RemoteInput.Builder(EXTRA_REPLY_TEXT_KEY)
+                            .setLabel("Reply to $partnerName...")
+                            .build()
+                        val replyIntent = Intent(ACTION_INLINE_REPLY).setPackage(context.packageName)
+                        val replyFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+                        } else {
+                            PendingIntent.FLAG_UPDATE_CURRENT
+                        }
+                        val replyPi = PendingIntent.getBroadcast(context, 7199, replyIntent, replyFlags)
+                        addAction(
+                            NotificationCompat.Action.Builder(
+                                android.R.drawable.ic_menu_send,
+                                "Reply",
+                                replyPi,
+                            )
+                                .addRemoteInput(remoteInput)
+                                .setAllowGeneratedReplies(true)
+                                .build(),
+                        )
+                    }
+                }
+            manager.notify(NOTIF_ID_MESSAGE, builder.build())
         }
     }
 
@@ -255,6 +349,7 @@ class LoveNotificationManager(private val context: Context) {
         route: String = "home",
         discreet: Boolean = false,
         customSoundUri: String = "",
+        partnerAvatarPath: String = "",
     ) {
         runCatching {
             val manager = context.getSystemService(NotificationManager::class.java) ?: return
@@ -266,25 +361,39 @@ class LoveNotificationManager(private val context: Context) {
                 customSoundUri = customSoundUri,
             )
             val pi = launchPendingIntent(route)
+            val avatarBmp = if (!discreet) loadCircularAvatarBitmap(partnerAvatarPath) else null
             val notif = NotificationCompat.Builder(context, channelId)
                 .setSmallIcon(android.R.drawable.ic_dialog_info)
                 .setContentTitle(if (discreet) "Love Connect" else title)
-                .setContentText(if (discreet) "New update in your shared space" else body.take(140))
+                .setContentText(if (discreet) "New update in your shared space" else body.take(160))
+                .setStyle(
+                    if (discreet) null else NotificationCompat.BigTextStyle().bigText(body.take(260)),
+                )
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setVisibility(if (discreet) NotificationCompat.VISIBILITY_PRIVATE else NotificationCompat.VISIBILITY_PUBLIC)
                 .setAutoCancel(true)
-                .apply { if (pi != null) setContentIntent(pi) }
+                .apply {
+                    if (avatarBmp != null) setLargeIcon(avatarBmp)
+                    if (pi != null) setContentIntent(pi)
+                }
                 .build()
             val nid = 7200 + (activityIdCounter.incrementAndGet() % 30)
             manager.notify(nid, notif)
         }
     }
 
-    fun notifyReminder(title: String, body: String, route: String = "home", discreet: Boolean = true) {
+    fun notifyReminder(
+        title: String,
+        body: String,
+        route: String = "home",
+        discreet: Boolean = false,
+        partnerAvatarPath: String = "",
+    ) {
         runCatching {
             val manager = context.getSystemService(NotificationManager::class.java) ?: return
             ensureChannels(manager)
             val pi = launchPendingIntent(route)
+            val avatarBmp = if (!discreet) loadCircularAvatarBitmap(partnerAvatarPath) else null
             val notif = NotificationCompat.Builder(context, CHANNEL_REMINDERS)
                 .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
                 .setContentTitle(if (discreet) "Love Connect" else title)
@@ -292,7 +401,10 @@ class LoveNotificationManager(private val context: Context) {
                 .setPriority(NotificationCompat.PRIORITY_DEFAULT)
                 .setVisibility(if (discreet) NotificationCompat.VISIBILITY_PRIVATE else NotificationCompat.VISIBILITY_PUBLIC)
                 .setAutoCancel(true)
-                .apply { if (pi != null) setContentIntent(pi) }
+                .apply {
+                    if (avatarBmp != null) setLargeIcon(avatarBmp)
+                    if (pi != null) setContentIntent(pi)
+                }
                 .build()
             manager.notify(NOTIF_ID_REMINDER, notif)
         }
