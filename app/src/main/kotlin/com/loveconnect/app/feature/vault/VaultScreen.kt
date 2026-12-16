@@ -2,6 +2,8 @@ package com.loveconnect.app.feature.vault
 
 import android.app.Activity
 import android.graphics.BitmapFactory
+import android.app.DatePickerDialog
+import android.graphics.Bitmap
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
@@ -12,6 +14,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,6 +30,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -45,6 +49,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -60,6 +65,9 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import com.loveconnect.app.data.LoveRepository
+import com.loveconnect.app.feature.camera.CollageStudioScreen
+import com.loveconnect.app.feature.camera.PhotoEditorSurface
+import com.loveconnect.core.common.model.PhotoFilterPreset
 import com.loveconnect.app.util.BiometricAuthHelper
 import com.loveconnect.app.util.BiometricOutcome
 import com.loveconnect.app.util.DriveAuthResult
@@ -84,6 +92,18 @@ import com.loveconnect.core.designsystem.tokens.LoveRadius
 import com.loveconnect.core.designsystem.tokens.LoveSpacing
 import kotlinx.coroutines.launch
 import java.io.File
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+private enum class VaultDateFilter(val label: String) {
+    ALL("All"),
+    TODAY("Today"),
+    SEVEN_DAYS("7 days"),
+    THIS_MONTH("Month"),
+    CUSTOM("Pick date"),
+}
 
 /**
  * Private & Shared Encrypted Media Vault:
@@ -107,6 +127,14 @@ fun VaultScreen(
 
     var selectedScope by remember { mutableStateOf(VaultScope.SHARED) }
     var activeViewerItem by remember { mutableStateOf<VaultItemEntity?>(null) }
+    var gridColumns by remember { mutableStateOf(3) }
+    var dateFilter by remember { mutableStateOf(VaultDateFilter.ALL) }
+    var customEpochDay by remember { mutableStateOf<Long?>(null) }
+    var editingVaultItem by remember { mutableStateOf<VaultItemEntity?>(null) }
+    var editingBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var collageSelectingMode by remember { mutableStateOf(false) }
+    var selectedCollageIds by remember { mutableStateOf<List<String>>(emptyList()) }
+    var collageBitmaps by remember { mutableStateOf<List<Bitmap>?>(null) }
     var vaultUnlocked by remember { mutableStateOf(false) }
     var authErrorMsg by remember { mutableStateOf<String?>(null) }
     var authAttemptTrigger by remember { mutableStateOf(0) }
@@ -264,8 +292,20 @@ fun VaultScreen(
             localCacheBytes = localDiskBytes,
         )
     }
-    val filtered = remember(nonViewOnceItems, selectedScope) {
-        nonViewOnceItems.filter { it.scope == selectedScope.name }
+    val filtered = remember(nonViewOnceItems, selectedScope, dateFilter, customEpochDay) {
+        val zone = ZoneId.systemDefault()
+        val today = LocalDate.now(zone)
+        nonViewOnceItems.filter { item ->
+            if (item.scope != selectedScope.name) return@filter false
+            val itemDate = Instant.ofEpochMilli(item.createdAtEpochMs).atZone(zone).toLocalDate()
+            when (dateFilter) {
+                VaultDateFilter.ALL -> true
+                VaultDateFilter.TODAY -> itemDate == today
+                VaultDateFilter.SEVEN_DAYS -> !itemDate.isBefore(today.minusDays(6))
+                VaultDateFilter.THIS_MONTH -> itemDate.year == today.year && itemDate.month == today.month
+                VaultDateFilter.CUSTOM -> customEpochDay == null || itemDate.toEpochDay() == customEpochDay
+            }
+        }
     }
 
     // Best-effort silent backfill once on entering Vault (not keyed on unbackedCount so it never self-cancels mid-upload!)
@@ -321,11 +361,67 @@ fun VaultScreen(
                     }
                 }
             }
+        } else if (collageBitmaps != null) {
+            CollageStudioScreen(
+                bitmaps = collageBitmaps!!,
+                partnerName = profile.partnerName.ifBlank { "Partner" },
+                allowChatSend = true,
+                onConfirmSend = { jpegBytes, caption, overlayText, filter, sendToChat, sendToWidget, targetScope, viewOnce ->
+                    repository.sendEditedPhoto(
+                        renderedJpegBytes = jpegBytes,
+                        scope = targetScope,
+                        caption = caption.ifBlank { "Vault collage" },
+                        overlayText = overlayText,
+                        filterId = filter.id,
+                        sendToChat = sendToChat,
+                        sendToWidget = sendToWidget,
+                        viewOnce = viewOnce,
+                    )
+                    collageBitmaps = null
+                    collageSelectingMode = false
+                    selectedCollageIds = emptyList()
+                    repository.showTopToast("Collage saved to Private gallery")
+                },
+                onBack = { collageBitmaps = null },
+            )
+        } else if (editingVaultItem != null && editingBitmap != null) {
+            PhotoEditorSurface(
+                sourceBitmap = editingBitmap!!,
+                partnerName = profile.partnerName.ifBlank { "Partner" },
+                initialFilter = PhotoFilterPreset.NORMAL,
+                defaultSendToChat = false,
+                defaultSendToWidget = false,
+                defaultViewOnce = false,
+                onCancel = {
+                    editingVaultItem = null
+                    editingBitmap = null
+                },
+                onConfirmSend = { jpegBytes, caption, overlayText, filter, sendToChat, sendToWidget, targetScope, viewOnce ->
+                    repository.sendEditedPhoto(
+                        renderedJpegBytes = jpegBytes,
+                        scope = targetScope,
+                        caption = caption.ifBlank { editingVaultItem?.caption.orEmpty() },
+                        overlayText = overlayText,
+                        filterId = filter.id,
+                        sendToChat = sendToChat,
+                        sendToWidget = sendToWidget,
+                        viewOnce = viewOnce,
+                    )
+                    editingVaultItem = null
+                    editingBitmap = null
+                    activeViewerItem = null
+                    repository.showTopToast("Edited photo saved to Private gallery")
+                },
+            )
         } else if (activeViewerItem != null) {
             VaultMediaFullscreenViewer(
                 item = activeViewerItem!!,
                 repository = repository,
                 onClose = { activeViewerItem = null },
+                onEdit = { bmp ->
+                    editingVaultItem = activeViewerItem
+                    editingBitmap = bmp
+                },
                 onExport = {
                     val item = activeViewerItem!!
                     scope.launch {
@@ -435,6 +531,156 @@ fun VaultScreen(
                     )
                 }
 
+                // Grid Density (3 / 5 / 2), Collage Studio & Date Filter Bar
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        listOf(3, 5, 2).forEach { cols ->
+                            val active = gridColumns == cols
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(LoveRadius.R12))
+                                    .background(if (active) colors.actionPrimary else colors.surfacePrimary)
+                                    .border(1.dp, if (active) colors.actionPrimary else colors.borderPrimary, RoundedCornerShape(LoveRadius.R12))
+                                    .clickable {
+                                        repository.sfx.playTap()
+                                        gridColumns = cols
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                            ) {
+                                Text(
+                                    text = "${cols}x",
+                                    style = LoveTheme.type.caption4,
+                                    color = if (active) colors.textOnAction else colors.textPrimary,
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (collageSelectingMode) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(LoveRadius.R12))
+                                    .background(colors.surfacePrimary)
+                                    .border(1.dp, colors.borderPrimary, RoundedCornerShape(LoveRadius.R12))
+                                    .clickable {
+                                        collageSelectingMode = false
+                                        selectedCollageIds = emptyList()
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                            ) {
+                                Text(text = "Cancel", style = LoveTheme.type.caption4, color = colors.textSecondary)
+                            }
+                            if (selectedCollageIds.size >= 2) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(LoveRadius.R12))
+                                        .background(colors.actionPrimary)
+                                        .clickable {
+                                            val chosen = filtered.filter { it.id in selectedCollageIds }
+                                            scope.launch {
+                                                val decoded = chosen.mapNotNull { item ->
+                                                    runCatching {
+                                                        val bytes = repository.decryptVaultImageToRam(item)
+                                                        repository.decodeScaledBitmapOffMain(bytes, maxDim = 1400)
+                                                    }.getOrNull()
+                                                }
+                                                if (decoded.size >= 2) {
+                                                    collageBitmaps = decoded
+                                                } else {
+                                                    repository.showTopToast("Could not load selected photos", isError = true)
+                                                }
+                                            }
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                ) {
+                                    Text(
+                                        text = "Make (${selectedCollageIds.size})",
+                                        style = LoveTheme.type.caption4,
+                                        color = colors.textOnAction,
+                                    )
+                                }
+                            }
+                        } else {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(LoveRadius.R12))
+                                    .background(colors.surfacePrimary)
+                                    .border(1.dp, colors.borderPrimary, RoundedCornerShape(LoveRadius.R12))
+                                    .clickable {
+                                        repository.sfx.playTap()
+                                        collageSelectingMode = true
+                                        selectedCollageIds = emptyList()
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                            ) {
+                                Text(text = "Collage", style = LoveTheme.type.caption4, color = colors.textPrimary)
+                            }
+                        }
+                    }
+                }
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                ) {
+                    val customLabel = customEpochDay?.let {
+                        LocalDate.ofEpochDay(it).format(DateTimeFormatter.ofPattern("MMM d"))
+                    }
+                    VaultDateFilter.entries.forEach { f ->
+                        val active = dateFilter == f
+                        val chipText = if (f == VaultDateFilter.CUSTOM && customLabel != null && active) customLabel else f.label
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(LoveRadius.Full))
+                                .background(if (active) colors.actionPrimary.copy(alpha = 0.18f) else colors.surfacePrimary)
+                                .border(1.dp, if (active) colors.actionPrimary else colors.borderPrimary, RoundedCornerShape(LoveRadius.Full))
+                                .clickable {
+                                    repository.sfx.playTap()
+                                    if (f == VaultDateFilter.CUSTOM) {
+                                        val initDate = customEpochDay?.let { LocalDate.ofEpochDay(it) } ?: LocalDate.now()
+                                        DatePickerDialog(
+                                            context,
+                                            { _, year, month, day ->
+                                                customEpochDay = LocalDate.of(year, month + 1, day).toEpochDay()
+                                                dateFilter = VaultDateFilter.CUSTOM
+                                            },
+                                            initDate.year,
+                                            initDate.monthValue - 1,
+                                            initDate.dayOfMonth,
+                                        ).show()
+                                    } else {
+                                        dateFilter = f
+                                    }
+                                }
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            Text(
+                                text = chipText,
+                                style = LoveTheme.type.caption4,
+                                color = if (active) colors.actionPrimary else colors.textSecondary,
+                            )
+                        }
+                    }
+                }
+
                 if (filtered.isEmpty()) {
                     LoveEmptyState(
                         iconRes = LoveIcons.Images,
@@ -442,19 +688,45 @@ fun VaultScreen(
                         description = "Photos and videos saved here stay private, hidden from your device gallery, and sync with your Cloud Drive. Nothing appears in Photos unless you tap Download.",
                     )
                 } else {
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(2),
-                        verticalArrangement = Arrangement.spacedBy(LoveSpacing.Space100),
-                        horizontalArrangement = Arrangement.spacedBy(LoveSpacing.Space100),
-                        contentPadding = PaddingValues(bottom = LoveSpacing.Space300),
-                        modifier = Modifier.weight(1f),
+                    val gridShape = RoundedCornerShape(LoveRadius.R16)
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .clip(gridShape)
+                            .border(1.dp, colors.borderPrimary.copy(alpha = 0.45f), gridShape),
                     ) {
-                        items(filtered, key = { it.id }) { item ->
-                            VaultGridTile(
-                                item = item,
-                                repository = repository,
-                                onClick = { activeViewerItem = item },
-                            )
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(gridColumns),
+                            verticalArrangement = Arrangement.spacedBy(if (gridColumns >= 5) 4.dp else LoveSpacing.Space100),
+                            horizontalArrangement = Arrangement.spacedBy(if (gridColumns >= 5) 4.dp else LoveSpacing.Space100),
+                            contentPadding = PaddingValues(LoveSpacing.Space75),
+                            modifier = Modifier.fillMaxSize(),
+                        ) {
+                            items(filtered, key = { it.id }) { item ->
+                                val collageIndex = selectedCollageIds.indexOf(item.id)
+                                VaultGridTile(
+                                    item = item,
+                                    repository = repository,
+                                    compactMode = gridColumns >= 5,
+                                    selectionOrder = if (collageSelectingMode && collageIndex >= 0) collageIndex + 1 else null,
+                                    onClick = {
+                                        if (collageSelectingMode) {
+                                            if (item.mimeType.startsWith("video/")) {
+                                                repository.showTopToast("Collages support photos only")
+                                            } else if (item.id in selectedCollageIds) {
+                                                selectedCollageIds = selectedCollageIds - item.id
+                                            } else if (selectedCollageIds.size < 6) {
+                                                selectedCollageIds = selectedCollageIds + item.id
+                                            } else {
+                                                repository.showTopToast("Max 6 photos per collage")
+                                            }
+                                        } else {
+                                            activeViewerItem = item
+                                        }
+                                    },
+                                )
+                            }
                         }
                     }
                 }
@@ -629,6 +901,8 @@ private fun StorageLegendDot(
 private fun VaultGridTile(
     item: VaultItemEntity,
     repository: LoveRepository,
+    compactMode: Boolean = false,
+    selectionOrder: Int? = null,
     onClick: () -> Unit,
 ) {
     val colors = LoveTheme.colors
@@ -639,9 +913,57 @@ private fun VaultGridTile(
         if (!isVideo) {
             runCatching {
                 val bytes = repository.decryptVaultImageToRam(item)
-                repository.decodeScaledBitmapOffMain(bytes, maxDim = 640)?.asImageBitmap()
+                repository.decodeScaledBitmapOffMain(bytes, maxDim = if (compactMode) 360 else 640)?.asImageBitmap()
             }.onSuccess { bitmap = it }
         }
+    }
+
+    if (compactMode) {
+        val tileShape = RoundedCornerShape(LoveRadius.R12)
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f)
+                .clip(tileShape)
+                .background(colors.surfaceSecondary)
+                .border(
+                    width = if (selectionOrder != null) 2.dp else 1.dp,
+                    color = if (selectionOrder != null) colors.actionPrimary else colors.borderPrimary.copy(alpha = 0.6f),
+                    shape = tileShape,
+                )
+                .clickable(onClick = onClick),
+        ) {
+            if (bitmap != null) {
+                Image(
+                    bitmap = bitmap!!,
+                    contentDescription = item.caption.ifBlank { "Private photo" },
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                LoveIcon(
+                    iconRes = if (isVideo) LoveIcons.Video else LoveIcons.Images,
+                    contentDescription = null,
+                    tint = colors.iconAccent,
+                    size = 20.dp,
+                )
+            }
+            if (selectionOrder != null) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(4.dp)
+                        .size(20.dp)
+                        .clip(CircleShape)
+                        .background(colors.actionPrimary),
+                ) {
+                    Text(text = "$selectionOrder", style = LoveTheme.type.caption5, color = colors.textOnAction)
+                }
+            }
+        }
+        return
     }
 
     LoveCard(
@@ -651,13 +973,19 @@ private fun VaultGridTile(
         contentPadding = PaddingValues(LoveSpacing.Space75),
         onClick = onClick,
     ) {
+        val innerShape = RoundedCornerShape(LoveRadius.nestedRadius(LoveRadius.R16, LoveSpacing.Space75))
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
-                .clip(RoundedCornerShape(LoveRadius.nestedRadius(LoveRadius.R16, LoveSpacing.Space75)))
-                .background(colors.surfaceSecondary),
+                .clip(innerShape)
+                .background(colors.surfaceSecondary)
+                .border(
+                    width = if (selectionOrder != null) 2.dp else 1.dp,
+                    color = if (selectionOrder != null) colors.actionPrimary else colors.borderPrimary.copy(alpha = 0.4f),
+                    shape = innerShape,
+                ),
         ) {
             if (bitmap != null) {
                 Image(
@@ -680,6 +1008,19 @@ private fun VaultGridTile(
                         style = LoveTheme.type.caption4,
                         color = colors.textSecondary,
                     )
+                }
+            }
+            if (selectionOrder != null) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp)
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(colors.actionPrimary),
+                ) {
+                    Text(text = "$selectionOrder", style = LoveTheme.type.caption4, color = colors.textOnAction)
                 }
             }
         }
@@ -705,6 +1046,7 @@ private fun VaultMediaFullscreenViewer(
     item: VaultItemEntity,
     repository: LoveRepository,
     onClose: () -> Unit,
+    onEdit: (Bitmap) -> Unit,
     onExport: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -807,8 +1149,16 @@ private fun VaultMediaFullscreenViewer(
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(LoveSpacing.Space75), modifier = Modifier.fillMaxWidth()) {
+            if (!isVideo && fullBitmap != null) {
+                LoveButton(
+                    text = "Edit",
+                    leadingIcon = LoveIcons.Sparkle,
+                    variant = LoveButtonVariant.Primary,
+                    onClick = { onEdit(fullBitmap!!.asAndroidBitmap()) },
+                )
+            }
             LoveButton(
-                text = "Download to gallery",
+                text = "Download",
                 leadingIcon = LoveIcons.Download,
                 variant = LoveButtonVariant.Secondary,
                 onClick = onExport,

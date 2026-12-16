@@ -32,8 +32,8 @@ android {
         applicationId = "com.loveconnect.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 11
-        versionName = "1.0.10"
+        versionCode = 12
+        versionName = "1.0.11"
 
         buildConfigField("String", "GITHUB_UPDATES_REPO", "\"${localProp("loveconnect.githubUpdatesRepo", "Lapizone/love-connect")}\"")
         buildConfigField("String", "PUSH_RELAY_BASE_URL", "\"${localProp("loveconnect.pushRelayUrl", "")}\"")
@@ -127,6 +127,7 @@ dependencies {
     implementation(libs.camerax.camera2)
     implementation(libs.camerax.lifecycle)
     implementation(libs.camerax.view)
+    implementation(libs.camerax.video)
     implementation(libs.mlkit.barcode.scanning)
 
     // Vault Biometrics & In-RAM Encrypted Video Player

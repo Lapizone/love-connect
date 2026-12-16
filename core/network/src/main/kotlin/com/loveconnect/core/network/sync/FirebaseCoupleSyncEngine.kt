@@ -1109,6 +1109,46 @@ class FirebaseCoupleSyncEngine(
     }
 
     /**
+     * Permanently deletes a shared vault item from Firestore, removes its RTDB media_blobs cache,
+     * and writes a lightweight RTDB tombstone so neither phone ever re-inserts it.
+     */
+    suspend fun deleteSharedVaultItem(itemId: String) {
+        if (!isFirebaseConfigured || itemId.isBlank()) return
+        val material = keyStore.loadPairedMaterial() ?: return
+        runCatching {
+            rtdbInstance().getReference("live/${material.coupleId}/deleted_vault_ids/$itemId")
+                .setValue(System.currentTimeMillis())
+                .await()
+        }
+        runCatching {
+            FirebaseFirestore.getInstance()
+                .collection("couples").document(material.coupleId)
+                .collection("vault_items").document(itemId)
+                .delete()
+                .await()
+        }
+        deleteEncryptedMediaBlob(itemId)
+    }
+
+    fun observeDeletedVaultIds(): Flow<Set<String>> {
+        if (!isFirebaseConfigured) return emptyFlow()
+        val material = keyStore.loadPairedMaterial() ?: return emptyFlow()
+        return callbackFlow {
+            val ref = rtdbInstance().getReference("live/${material.coupleId}/deleted_vault_ids")
+            val listener = object : ValueEventListener {
+                override fun onDataChange(snapshot: DataSnapshot) {
+                    val ids = snapshot.children.mapNotNull { it.key }.toSet()
+                    trySend(ids)
+                }
+
+                override fun onCancelled(error: DatabaseError) = Unit
+            }
+            ref.addValueEventListener(listener)
+            awaitClose { ref.removeEventListener(listener) }
+        }
+    }
+
+    /**
      * Removes RTDB `media_blobs` entries whose vault item is already backed up to Cloud Drive
      * (`backedUpVaultIds`) and older than [olderThanEpochMs], freeing shared RTDB storage quota.
      */

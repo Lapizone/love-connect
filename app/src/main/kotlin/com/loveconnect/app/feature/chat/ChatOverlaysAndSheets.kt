@@ -55,6 +55,8 @@ import androidx.compose.ui.unit.sp
 import com.loveconnect.core.common.chat.ChatLinkAndPresenceHelper
 import com.loveconnect.core.common.time.LoveTimeFormatter
 import com.loveconnect.core.database.entity.MessageEntity
+import com.loveconnect.core.database.entity.VaultItemEntity
+import com.loveconnect.core.common.storage.VaultStorageCalculator
 import com.loveconnect.core.designsystem.components.LocalLoveTapFeedback
 import com.loveconnect.core.designsystem.components.LocalUse24HourTime
 import com.loveconnect.core.designsystem.components.LoveButton
@@ -99,7 +101,10 @@ internal fun ChatPartnerInfoSheet(
     presence: Pair<Boolean, String>,
     messages: List<MessageEntity>,
     pinnedIds: List<String>,
+    vaultById: Map<String, VaultItemEntity> = emptyMap(),
     onOpenVault: () -> Unit,
+    onOpenSearch: () -> Unit = {},
+    onDownloadFile: (VaultItemEntity, String) -> Unit = { _, _ -> },
     onJumpToMessage: (String) -> Unit,
     onUnpinMessage: (String) -> Unit,
     onDismiss: () -> Unit,
@@ -139,7 +144,11 @@ internal fun ChatPartnerInfoSheet(
         out
     }
 
-    var activeTab by remember { mutableIntStateOf(0) } // 0 = Pinned, 1 = Shared Links
+    val sharedFiles = remember(messages, vaultById) {
+        messages.asReversed().filter { it.msgType == "file" && !it.vaultItemId.isNullOrBlank() }
+    }
+
+    var activeTab by remember { mutableIntStateOf(0) } // 0 = Pinned, 1 = Links, 2 = Files
 
     Box(
         contentAlignment = Alignment.Center,
@@ -257,64 +266,88 @@ internal fun ChatPartnerInfoSheet(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // Prominent Private Vault entry (moved out of Chat top bar into here!)
+            // Quick Actions: Private Vault + Search Messages
             Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(LoveRadius.R16))
-                    .background(colors.surfaceAccentSubtle)
-                    .border(1.dp, colors.borderAction, RoundedCornerShape(LoveRadius.R16))
-                    .clickable {
-                        tapFeedback()
-                        onDismiss()
-                        onOpenVault()
-                    }
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .weight(1.4f)
+                        .clip(RoundedCornerShape(LoveRadius.R16))
+                        .background(colors.surfaceAccentSubtle)
+                        .border(1.dp, colors.borderAction, RoundedCornerShape(LoveRadius.R16))
+                        .clickable {
+                            tapFeedback()
+                            onDismiss()
+                            onOpenVault()
+                        }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
                 ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(RoundedCornerShape(LoveRadius.R12))
-                            .background(colors.actionPrimary),
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f),
                     ) {
-                        LoveIcon(iconRes = LoveIcons.Lock, contentDescription = null, tint = colors.textOnAction, size = 20.dp)
-                    }
-                    Column {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(LoveRadius.R12))
+                                .background(colors.actionPrimary),
+                        ) {
+                            LoveIcon(iconRes = LoveIcons.Lock, contentDescription = null, tint = colors.textOnAction, size = 18.dp)
+                        }
                         Text(
                             text = "Private Vault",
                             style = LoveTheme.type.title4,
                             color = colors.textPrimary,
-                        )
-                        Text(
-                            text = "Shared gallery, widget snaps & videos",
-                            style = LoveTheme.type.caption5,
-                            color = colors.textSecondary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    LoveIcon(iconRes = LoveIcons.CaretRight, contentDescription = "Open Vault", tint = colors.textAccent, size = 16.dp)
                 }
-                LoveIcon(iconRes = LoveIcons.CaretRight, contentDescription = "Open Vault", tint = colors.textAccent, size = 18.dp)
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(LoveRadius.R16))
+                        .background(colors.surfaceSecondary)
+                        .border(1.dp, colors.borderSubtle, RoundedCornerShape(LoveRadius.R16))
+                        .clickable {
+                            tapFeedback()
+                            onDismiss()
+                            onOpenSearch()
+                        }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                ) {
+                    LoveIcon(iconRes = LoveIcons.Search, contentDescription = "Search messages", tint = colors.textAccent, size = 18.dp)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Search",
+                        style = LoveTheme.type.title4,
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // Tabs: Pinned Messages | Shared Links
+            // Tabs: Pinned | Links | Files
             Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 val tabs = listOf(
                     "Pinned (${pinnedMessages.size})" to LoveIcons.Star,
                     "Links (${sharedLinks.size})" to LoveIcons.Share,
+                    "Files (${sharedFiles.size})" to LoveIcons.File,
                 )
                 tabs.forEachIndexed { idx, (label, icon) ->
                     val active = activeTab == idx
@@ -428,7 +461,7 @@ internal fun ChatPartnerInfoSheet(
                             }
                         }
                     }
-                } else {
+                } else if (activeTab == 1) {
                     if (sharedLinks.isEmpty()) {
                         Box(
                             contentAlignment = Alignment.Center,
@@ -497,6 +530,84 @@ internal fun ChatPartnerInfoSheet(
                                         },
                                 ) {
                                     LoveIcon(iconRes = LoveIcons.Chat, contentDescription = "Jump to message", tint = colors.textAccent, size = 15.dp)
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    if (sharedFiles.isEmpty()) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
+                        ) {
+                            Text(
+                                text = "No shared files yet. Tap + in chat to send PDFs, TXT, HTML, or any document.",
+                                style = LoveTheme.type.caption3,
+                                color = colors.textTertiary,
+                            )
+                        }
+                    } else {
+                        sharedFiles.forEach { msg ->
+                            val vItem = msg.vaultItemId?.let { vaultById[it] }
+                            val fileName = msg.bodyText.ifBlank { vItem?.caption ?: "Shared file" }
+                            val sender = if (msg.isFromMe) myName else partnerName
+                            val timeStr = LoveTimeFormatter.formatEpochTime(msg.createdAtEpochMs, use24Hour)
+                            val sizeStr = vItem?.let { VaultStorageCalculator.formatBytes(it.sizeBytes) }.orEmpty()
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(LoveRadius.R16))
+                                    .background(colors.surfaceSecondary)
+                                    .border(1.dp, colors.borderSubtle, RoundedCornerShape(LoveRadius.R16))
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .clip(RoundedCornerShape(LoveRadius.R12))
+                                            .background(colors.surfaceAccentSubtle),
+                                    ) {
+                                        LoveIcon(iconRes = LoveIcons.File, contentDescription = null, tint = colors.textAccent, size = 18.dp)
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = fileName,
+                                            style = LoveTheme.type.title4,
+                                            color = colors.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = "$sender · $timeStr${if (sizeStr.isNotBlank()) " · $sizeStr" else ""}",
+                                            style = LoveTheme.type.caption5,
+                                            color = colors.textTertiary,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                                if (vItem != null) {
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .clip(CircleShape)
+                                            .background(colors.actionPrimary)
+                                            .clickable {
+                                                tapFeedback()
+                                                onDownloadFile(vItem, fileName)
+                                            },
+                                    ) {
+                                        LoveIcon(iconRes = LoveIcons.Download, contentDescription = "Download file", tint = colors.textOnAction, size = 16.dp)
+                                    }
                                 }
                             }
                         }

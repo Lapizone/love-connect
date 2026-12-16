@@ -138,6 +138,14 @@ enum class EditorTextStyleMode(val label: String) {
     CLASSIC("Classic"),
 }
 
+enum class EditorTextFont(val label: String) {
+    MODERN("Modern"),
+    EDITORIAL("Serif"),
+    TYPEWRITER("Mono"),
+    SCRIPT("Script"),
+    BOLD("Bold"),
+}
+
 data class StickerOverlayItem(
     val id: Int,
     val content: String,
@@ -490,6 +498,7 @@ object PhotoFilterEngine {
         stickers: List<StickerOverlayItem> = emptyList(),
         overlayText: String = "",
         textStyleMode: EditorTextStyleMode = EditorTextStyleMode.PILL,
+        textFont: EditorTextFont = EditorTextFont.MODERN,
         textColorArgb: Int = 0xFFFFFFFF.toInt(),
         textXFraction: Float = 0.5f,
         textYFraction: Float = 0.78f,
@@ -532,6 +541,7 @@ object PhotoFilterEngine {
                     canvas = canvas,
                     text = cleanText,
                     style = textStyleMode,
+                    font = textFont,
                     colorArgb = textColorArgb,
                     xFrac = textXFraction,
                     yFrac = textYFraction,
@@ -806,6 +816,7 @@ object PhotoFilterEngine {
         canvas: Canvas,
         text: String,
         style: EditorTextStyleMode,
+        font: EditorTextFont = EditorTextFont.MODERN,
         colorArgb: Int,
         xFrac: Float,
         yFrac: Float,
@@ -820,8 +831,11 @@ object PhotoFilterEngine {
         val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = colorArgb
             textSize = textSizePx
-            typeface = when (style) {
-                EditorTextStyleMode.TYPEWRITER -> Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            typeface = when {
+                font == EditorTextFont.EDITORIAL -> Typeface.create(Typeface.SERIF, Typeface.BOLD)
+                font == EditorTextFont.TYPEWRITER || style == EditorTextStyleMode.TYPEWRITER -> Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+                font == EditorTextFont.SCRIPT -> Typeface.create(Typeface.SERIF, Typeface.BOLD_ITALIC)
+                font == EditorTextFont.BOLD -> Typeface.create(Typeface.DEFAULT_BOLD, Typeface.BOLD)
                 else -> Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             }
             textAlign = Paint.Align.CENTER
@@ -1109,6 +1123,7 @@ fun PhotoEditorSurface(
     // Styled Text state
     var overlayText by remember { mutableStateOf("") }
     var textStyleMode by remember { mutableStateOf(EditorTextStyleMode.PILL) }
+    var textFont by remember { mutableStateOf(EditorTextFont.MODERN) }
     var textColorIdx by remember { mutableIntStateOf(0) }
     var textXFrac by remember { mutableFloatStateOf(0.5f) }
     var textYFrac by remember { mutableFloatStateOf(0.76f) }
@@ -1452,14 +1467,40 @@ fun PhotoEditorSurface(
                             text = overlayText,
                             color = if (textStyleMode == EditorTextStyleMode.TYPEWRITER && textColorIdx == 0) Color(0xFF2B2124) else textColor,
                             fontSize = 18.sp,
-                            fontFamily = if (textStyleMode == EditorTextStyleMode.TYPEWRITER) FontFamily.Monospace else FontFamily.SansSerif,
-                            fontWeight = FontWeight.Bold,
+                            fontFamily = when {
+                                textFont == EditorTextFont.EDITORIAL -> FontFamily.Serif
+                                textFont == EditorTextFont.TYPEWRITER || textStyleMode == EditorTextStyleMode.TYPEWRITER -> FontFamily.Monospace
+                                textFont == EditorTextFont.SCRIPT -> FontFamily.Cursive
+                                else -> FontFamily.SansSerif
+                            },
+                            fontWeight = if (textFont == EditorTextFont.BOLD) FontWeight.ExtraBold else FontWeight.Bold,
                         )
                     }
                 }
 
                 // Helpful quick delete button if a sticker is selected
                 if (selectedStickerId != null && activeTool != EditorToolMode.DRAW) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    ) {
+                        EditorTextFont.entries.forEach { fontOpt ->
+                            val sel = textFont == fontOpt
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(LoveRadius.Full))
+                                    .background(if (sel) colors.actionPrimary else colors.surfaceSecondary)
+                                    .clickable { tapFeedback(); textFont = fontOpt }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                            ) {
+                                Text(
+                                    text = fontOpt.label,
+                                    style = LoveTheme.type.caption5,
+                                    color = if (sel) colors.textOnAction else colors.textPrimary,
+                                )
+                            }
+                        }
+                    }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -1527,6 +1568,27 @@ fun PhotoEditorSurface(
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                 ) {
                     Row(
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    ) {
+                        EditorTextFont.entries.forEach { fontOpt ->
+                            val sel = textFont == fontOpt
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(LoveRadius.Full))
+                                    .background(if (sel) colors.actionPrimary else colors.surfaceSecondary)
+                                    .clickable { tapFeedback(); textFont = fontOpt }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                            ) {
+                                Text(
+                                    text = fontOpt.label,
+                                    style = LoveTheme.type.caption5,
+                                    color = if (sel) colors.textOnAction else colors.textPrimary,
+                                )
+                            }
+                        }
+                    }
+                    Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                         modifier = Modifier.fillMaxWidth(),
@@ -1572,6 +1634,27 @@ fun PhotoEditorSurface(
                                     }
                                     .padding(horizontal = 4.dp, vertical = 2.dp),
                             )
+                        }
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    ) {
+                        EditorTextFont.entries.forEach { fontOpt ->
+                            val sel = textFont == fontOpt
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(LoveRadius.Full))
+                                    .background(if (sel) colors.actionPrimary else colors.surfaceSecondary)
+                                    .clickable { tapFeedback(); textFont = fontOpt }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                            ) {
+                                Text(
+                                    text = fontOpt.label,
+                                    style = LoveTheme.type.caption5,
+                                    color = if (sel) colors.textOnAction else colors.textPrimary,
+                                )
+                            }
                         }
                     }
                     Row(
@@ -1627,6 +1710,27 @@ fun PhotoEditorSurface(
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                 ) {
                     Row(
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    ) {
+                        EditorTextFont.entries.forEach { fontOpt ->
+                            val sel = textFont == fontOpt
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(LoveRadius.Full))
+                                    .background(if (sel) colors.actionPrimary else colors.surfaceSecondary)
+                                    .clickable { tapFeedback(); textFont = fontOpt }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                            ) {
+                                Text(
+                                    text = fontOpt.label,
+                                    style = LoveTheme.type.caption5,
+                                    color = if (sel) colors.textOnAction else colors.textPrimary,
+                                )
+                            }
+                        }
+                    }
+                    Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier
@@ -1656,6 +1760,27 @@ fun PhotoEditorSurface(
                                     .padding(horizontal = 10.dp, vertical = 5.dp),
                             ) {
                                 Text(text = label, style = LoveTheme.type.caption5, color = Color.White)
+                            }
+                        }
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    ) {
+                        EditorTextFont.entries.forEach { fontOpt ->
+                            val sel = textFont == fontOpt
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(LoveRadius.Full))
+                                    .background(if (sel) colors.actionPrimary else colors.surfaceSecondary)
+                                    .clickable { tapFeedback(); textFont = fontOpt }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                            ) {
+                                Text(
+                                    text = fontOpt.label,
+                                    style = LoveTheme.type.caption5,
+                                    color = if (sel) colors.textOnAction else colors.textPrimary,
+                                )
                             }
                         }
                     }
@@ -1712,6 +1837,27 @@ fun PhotoEditorSurface(
                         shape = RoundedCornerShape(LoveRadius.R12),
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    ) {
+                        EditorTextFont.entries.forEach { fontOpt ->
+                            val sel = textFont == fontOpt
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(LoveRadius.Full))
+                                    .background(if (sel) colors.actionPrimary else colors.surfaceSecondary)
+                                    .clickable { tapFeedback(); textFont = fontOpt }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                            ) {
+                                Text(
+                                    text = fontOpt.label,
+                                    style = LoveTheme.type.caption5,
+                                    color = if (sel) colors.textOnAction else colors.textPrimary,
+                                )
+                            }
+                        }
+                    }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1810,6 +1956,7 @@ fun PhotoEditorSurface(
                             stickers = stickers.toList(),
                             overlayText = overlayText,
                             textStyleMode = textStyleMode,
+                            textFont = textFont,
                             textColorArgb = STUDIO_COLORS[textColorIdx].toArgb(),
                             textXFraction = textXFrac,
                             textYFraction = textYFrac,

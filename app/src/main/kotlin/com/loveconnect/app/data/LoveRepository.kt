@@ -252,6 +252,7 @@ class LoveRepository @Inject constructor(
     private val vaultDriveIdsMapSerializer = MapSerializer(String.serializer(), String.serializer())
     private val syncLock = Any()
     private val inFlightDownloads = ConcurrentHashMap<String, Deferred<VaultItemEntity>>()
+    private val deletedVaultIdSet = ConcurrentHashMap.newKeySet<String>()
     private var liveSyncJob: Job? = null
     private var themePushJob: Job? = null
     private var gpsAutoResumeJob: Job? = null
@@ -1583,12 +1584,27 @@ class LoveRepository @Inject constructor(
 
                 // Live Cross-Phone E2EE Shared Vault & Chat Media Sync
                 launch {
+                    syncEngine.observeDeletedVaultIds().collect { ids ->
+                        if (ids.isNotEmpty()) {
+                            deletedVaultIdSet.addAll(ids)
+                            ids.forEach { id ->
+                                db.vaultDao().getById(id)?.let { existing ->
+                                    runCatching { File(existing.localEncryptedPath).delete() }
+                                    db.vaultDao().deleteById(id)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                launch {
                     syncEngine.observeSharedVaultItems().collect { remoteItems ->
                         val shreddedIds = prefs.profileFlow.first().shreddedViewOnceIdsCsv
                             .split(',').filter { it.isNotBlank() }.toSet()
+                        deletedVaultIdSet.addAll(shreddedIds)
                         remoteItems.forEach { dto ->
                             runCatching {
-                                if (dto.viewOnce && dto.id in shreddedIds) return@runCatching
+                                if (dto.id in deletedVaultIdSet || (dto.viewOnce && dto.id in shreddedIds)) return@runCatching
                                 val scopeEnum = runCatching { VaultScope.valueOf(dto.scope) }
                                     .getOrDefault(VaultScope.SHARED)
                                 val canonicalFile = vaultStorage.blobFileFor(scopeEnum, dto.id)
@@ -2996,8 +3012,9 @@ class LoveRepository @Inject constructor(
         albumName: String = "Moments",
         caption: String = "",
         viewOnce: Boolean = false,
+        explicitMimeType: String? = null,
     ): VaultItemEntity = withContext(Dispatchers.IO) {
-        val mime = context.contentResolver.getType(sourceUri) ?: "image/jpeg"
+        val mime = explicitMimeType ?: context.contentResolver.getType(sourceUri) ?: "image/jpeg"
         val itemId = UUID.randomUUID().toString().replace("-", "").take(16)
         val fileKey = CoupleCryptoEngine.generateRandomKeyBytes(32)
         val aad = "vault|$scope|$itemId".toByteArray(Charsets.UTF_8)
@@ -3221,9 +3238,106 @@ class LoveRepository @Inject constructor(
         savedVault
     }
 
+    suspend fun exportVaultFileToDownloads(
+        item: VaultItemEntity,
+        preferredFileName: String? = null,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val ensured = ensureVaultItemDownloaded(item)
+            val encFile = File(ensured.localEncryptedPath)
+            require(encFile.exists() && encFile.length() > 0L) { "File is still syncing from partner or Cloud Drive" }
+            val (key, aad) = vaultDecryptionParams(ensured)
+            val plainBytes = vaultStorage.decryptToMemoryBytes(encFile, key, aad)
+            val safeName = (preferredFileName?.takeIf { it.isNotBlank() } ?: ensured.caption.ifBlank { "LoveConnect_${ensured.id}" })
+                .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+                .trim()
+                .ifBlank { "LoveConnect_${ensured.id}" }
+
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                val values = android.content.ContentValues().apply {
+                    put(android.provider.MediaStore.Downloads.DISPLAY_NAME, safeName)
+                    put(android.provider.MediaStore.Downloads.MIME_TYPE, ensured.mimeType.ifBlank { "application/octet-stream" })
+                    put(android.provider.MediaStore.Downloads.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS + "/Love Connect")
+                    put(android.provider.MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val uri = context.contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    ?: error("Could not create file in Downloads")
+                context.contentResolver.openOutputStream(uri)?.use { it.write(plainBytes) }
+                values.clear()
+                values.put(android.provider.MediaStore.Downloads.IS_PENDING, 0)
+                context.contentResolver.update(uri, values, null, null)
+            } else {
+                @Suppress("DEPRECATION")
+                val dir = File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS), "Love Connect").apply { mkdirs() }
+                File(dir, safeName).writeBytes(plainBytes)
+            }
+            safeName
+        }
+    }
+
+    suspend fun sendFileMessage(sourceUri: Uri): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val mime = context.contentResolver.getType(sourceUri)?.takeIf { it.isNotBlank() } ?: "application/octet-stream"
+            var displayName = "attachment"
+            context.contentResolver.query(sourceUri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) displayName = c.getString(idx)?.takeIf { it.isNotBlank() } ?: displayName
+                }
+            }
+            val itemId = UUID.randomUUID().toString().replace("-", "").take(16)
+            val fileKey = CoupleCryptoEngine.generateRandomKeyBytes(32)
+            val aad = "vault|${VaultScope.SHARED}|$itemId".toByteArray(Charsets.UTF_8)
+            val encryptedFile = context.contentResolver.openInputStream(sourceUri)?.use { input ->
+                vaultStorage.encryptStreamToVault(
+                    source = input,
+                    scope = VaultScope.SHARED,
+                    itemId = itemId,
+                    fileKey = fileKey,
+                    aad = aad,
+                )
+            } ?: error("Could not read selected file")
+
+            val localItem = VaultItemEntity(
+                id = itemId,
+                ownerUid = syncEngine.currentUid ?: "me",
+                scope = VaultScope.SHARED.name,
+                albumName = "Files",
+                mimeType = mime,
+                localEncryptedPath = encryptedFile.absolutePath,
+                wrappedFileKeyB64 = Base64.encodeToString(fileKey, Base64.NO_WRAP),
+                caption = displayName,
+                sizeBytes = encryptedFile.length(),
+                createdAtEpochMs = System.currentTimeMillis(),
+            )
+            db.vaultDao().upsert(localItem)
+            val syncedItem = syncVaultItemToPartnerAndDrive(localItem, encryptedFile, viewOnce = false)
+            sendTextMessage(
+                text = displayName,
+                msgType = "file",
+                vaultItemId = syncedItem.id,
+                viewOnce = false,
+            )
+        }
+    }
+
     suspend fun deleteVaultItem(item: VaultItemEntity) = withContext(Dispatchers.IO) {
+        deletedVaultIdSet.add(item.id)
+        prefs.updateProfile { p ->
+            val set = p.shreddedViewOnceIdsCsv.split(',').filter { it.isNotBlank() }.toMutableSet()
+            set.add(item.id)
+            p.copy(shreddedViewOnceIdsCsv = set.toList().takeLast(500).joinToString(","))
+        }
         runCatching { File(item.localEncryptedPath).delete() }
         db.vaultDao().deleteById(item.id)
+        syncEngine.deleteSharedVaultItem(item.id)
+        val dId = item.driveFileId
+        if (!dId.isNullOrBlank()) {
+            val token = GoogleDriveAuthHelper.tryGetSilentAccessToken(context)
+            if (!token.isNullOrBlank()) {
+                runCatching { blobStore.deleteBlob(dId, token) }
+            }
+        }
     }
 
     // --- Health, Period, Ovulation, Pills & Daily Intimacy Counter ---

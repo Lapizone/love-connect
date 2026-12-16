@@ -37,6 +37,7 @@ private const val MAX_CHAT_KEYBOARD_MEDIA_BYTES = 12 * 1024 * 1024
 class LoveChatEditText(context: Context) : EditText(context) {
 
     var onTextChangedCallback: ((String) -> Unit)? = null
+    var onFocusChangedCallback: ((Boolean) -> Unit)? = null
     var onReceiveKeyboardMedia: ((bytes: ByteArray, mimeType: String) -> Unit)? = null
     var mediaScope: CoroutineScope? = null
 
@@ -57,6 +58,10 @@ class LoveChatEditText(context: Context) : EditText(context) {
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
         setTextColor(Color.WHITE)
         setHintTextColor(Color.argb(145, 255, 255, 255))
+
+        setOnFocusChangeListener { _, hasFocus ->
+            onFocusChangedCallback?.invoke(hasFocus)
+        }
 
         addTextChangedListener(
             object : TextWatcher {

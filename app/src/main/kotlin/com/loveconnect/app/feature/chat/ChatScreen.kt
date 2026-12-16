@@ -333,7 +333,28 @@ fun ChatScreen(
     }
     var viewOnceEnabled by remember { mutableStateOf(false) }
     var showGifTray by remember { mutableStateOf(false) }
+    var showAttachMenu by remember { mutableStateOf(false) }
+    var composerExpanded by remember { mutableStateOf(false) }
+    var showSearchBar by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    var searchMatchCursor by remember { mutableIntStateOf(0) }
     var showStreakSheet by remember { mutableStateOf(false) }
+
+    val filePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                repository.sendFileMessage(uri)
+                    .onSuccess {
+                        repository.showTopToast("Sent file to ${profile.partnerName}")
+                    }
+                    .onFailure { err ->
+                        repository.showTopToast(err.message ?: "Could not send file", isError = true)
+                    }
+            }
+        }
+    }
     var gifCategory by remember { mutableStateOf(GifFeedCategory.REACTION_GIFS) }
     var gifSearchQuery by remember { mutableStateOf("") }
     var gifRefreshNonce by remember { mutableIntStateOf(0) }
@@ -703,6 +724,16 @@ fun ChatScreen(
                             horizontalArrangement = Arrangement.spacedBy(LoveSpacing.Space50),
                         ) {
                             SpringRoundIconBtn(
+                                iconRes = LoveIcons.Search,
+                                contentDescription = "Search messages",
+                                tint = if (showSearchBar) colors.actionPrimary else colors.textPrimary,
+                                onClick = {
+                                    tapFeedback()
+                                    showSearchBar = !showSearchBar
+                                    if (!showSearchBar) searchQuery = ""
+                                },
+                            )
+                            SpringRoundIconBtn(
                                 iconRes = LoveIcons.Phone,
                                 contentDescription = "Voice call",
                                 tint = colors.textPrimary,
@@ -714,6 +745,109 @@ fun ChatScreen(
                                 tint = colors.textAccent,
                                 onClick = { tapFeedback(); repository.startCall(CallType.VIDEO) },
                             )
+                        }
+                    }
+
+                    // Expandable Message Search Bar
+                    AnimatedVisibility(
+                        visible = showSearchBar,
+                        enter = expandVertically(tween(180)) + fadeIn(tween(150)),
+                        exit = shrinkVertically(tween(150)) + fadeOut(tween(120)),
+                    ) {
+                        val searchMatches = remember(searchQuery, timelineItems) {
+                            val q = searchQuery.trim()
+                            if (q.isBlank()) emptyList()
+                            else timelineItems.mapIndexedNotNull { idx, entry ->
+                                if (entry is ChatTimelineItem.Bubble && entry.message.bodyText.contains(q, ignoreCase = true)) {
+                                    idx to entry.message.id
+                                } else null
+                            }.reversed()
+                        }
+                        val clampedIdx = if (searchMatches.isEmpty()) 0 else searchMatchCursor.coerceIn(0, searchMatches.lastIndex)
+                        LaunchedEffect(searchMatches.size, clampedIdx, searchQuery) {
+                            val hit = searchMatches.getOrNull(clampedIdx)
+                            if (hit != null) {
+                                highlightedMessageId = hit.second
+                                listState.animateScrollToItem(hit.first)
+                            }
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = LoveSpacing.Space100, vertical = 4.dp)
+                                .clip(RoundedCornerShape(LoveRadius.R16))
+                                .background(colors.surfacePrimary.copy(alpha = 0.96f))
+                                .border(1.dp, colors.borderAction, RoundedCornerShape(LoveRadius.R16))
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            LoveIcon(iconRes = LoveIcons.Search, contentDescription = null, tint = colors.textAccent, size = 16.dp)
+                            BasicTextField(
+                                value = searchQuery,
+                                onValueChange = {
+                                    searchQuery = it
+                                    searchMatchCursor = 0
+                                },
+                                singleLine = true,
+                                textStyle = LoveTheme.type.body6.copy(color = colors.textPrimary),
+                                cursorBrush = SolidColor(colors.actionPrimary),
+                                decorationBox = { inner ->
+                                    if (searchQuery.isEmpty()) {
+                                        Text("Search messages or files...", style = LoveTheme.type.body6, color = colors.textTertiary)
+                                    }
+                                    inner()
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (searchQuery.isNotBlank()) {
+                                Text(
+                                    text = if (searchMatches.isEmpty()) "0" else "${clampedIdx + 1}/${searchMatches.size}",
+                                    style = LoveTheme.type.caption5,
+                                    color = colors.textSecondary,
+                                )
+                                if (searchMatches.size > 1) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(28.dp)
+                                            .clip(CircleShape)
+                                            .background(colors.surfaceSecondary)
+                                            .clickable {
+                                                tapFeedback()
+                                                searchMatchCursor = (clampedIdx + 1) % searchMatches.size
+                                            },
+                                    ) {
+                                        LoveIcon(iconRes = LoveIcons.ArrowDown, contentDescription = "Older match", tint = colors.textPrimary, size = 14.dp, modifier = Modifier.graphicsLayer { rotationZ = 180f })
+                                    }
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(28.dp)
+                                            .clip(CircleShape)
+                                            .background(colors.surfaceSecondary)
+                                            .clickable {
+                                                tapFeedback()
+                                                searchMatchCursor = if (clampedIdx == 0) searchMatches.lastIndex else clampedIdx - 1
+                                            },
+                                    ) {
+                                        LoveIcon(iconRes = LoveIcons.ArrowDown, contentDescription = "Newer match", tint = colors.textPrimary, size = 14.dp)
+                                    }
+                                }
+                            }
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        tapFeedback()
+                                        showSearchBar = false
+                                        searchQuery = ""
+                                    },
+                            ) {
+                                LoveIcon(iconRes = LoveIcons.Close, contentDescription = "Close search", tint = colors.textSecondary, size = 15.dp)
+                            }
                         }
                     }
 
@@ -1028,47 +1162,77 @@ fun ChatScreen(
                                 label = "jump_bottom_scale",
                             )
                             Box(contentAlignment = Alignment.Center) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                    modifier = Modifier
-                                        .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
-                                        .graphicsLayer { scaleX = jumpScale; scaleY = jumpScale }
-                                        .clip(RoundedCornerShape(LoveRadius.Full))
-                                        .background(if (hasNew) colors.actionPrimary else colors.surfacePrimary.copy(alpha = 0.96f))
-                                        .border(
-                                            width = if (hasNew) 2.dp else 1.dp,
-                                            color = if (hasNew) colors.textOnAction.copy(alpha = 0.45f) else colors.borderAction,
-                                            shape = RoundedCornerShape(LoveRadius.Full),
-                                        )
-                                        .clickable(
-                                            interactionSource = jumpInteraction,
-                                            indication = ripple(bounded = true, color = if (hasNew) colors.textOnAction else colors.textAccent),
-                                        ) {
-                                            tapFeedback()
-                                            unreadWhileScrolledUp = 0
-                                            scope.launch {
-                                                if (timelineItems.isNotEmpty()) {
-                                                    listState.animateScrollToItem(timelineItems.lastIndex)
+                                if (!hasNew) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(44.dp)
+                                            .graphicsLayer { scaleX = jumpScale; scaleY = jumpScale }
+                                            .clip(CircleShape)
+                                            .background(colors.surfacePrimary.copy(alpha = 0.96f))
+                                            .border(1.dp, colors.borderAction, CircleShape)
+                                            .clickable(
+                                                interactionSource = jumpInteraction,
+                                                indication = ripple(bounded = true, color = colors.textAccent),
+                                            ) {
+                                                tapFeedback()
+                                                unreadWhileScrolledUp = 0
+                                                scope.launch {
+                                                    if (timelineItems.isNotEmpty()) {
+                                                        listState.animateScrollToItem(timelineItems.lastIndex)
+                                                    }
+                                                    messages.lastOrNull()?.let { repository.markChatReadUpTo(it.createdAtEpochMs) }
                                                 }
-                                                messages.lastOrNull()?.let { repository.markChatReadUpTo(it.createdAtEpochMs) }
+                                            },
+                                    ) {
+                                        LoveIcon(
+                                            iconRes = LoveIcons.ArrowDown,
+                                            contentDescription = "Jump to latest message",
+                                            tint = colors.textAccent,
+                                            size = 18.dp,
+                                        )
+                                    }
+                                } else {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        modifier = Modifier
+                                            .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                                            .graphicsLayer { scaleX = jumpScale; scaleY = jumpScale }
+                                            .clip(RoundedCornerShape(LoveRadius.Full))
+                                            .background(colors.actionPrimary)
+                                            .border(
+                                                width = 2.dp,
+                                                color = colors.textOnAction.copy(alpha = 0.45f),
+                                                shape = RoundedCornerShape(LoveRadius.Full),
+                                            )
+                                            .clickable(
+                                                interactionSource = jumpInteraction,
+                                                indication = ripple(bounded = true, color = colors.textOnAction),
+                                            ) {
+                                                tapFeedback()
+                                                unreadWhileScrolledUp = 0
+                                                scope.launch {
+                                                    if (timelineItems.isNotEmpty()) {
+                                                        listState.animateScrollToItem(timelineItems.lastIndex)
+                                                    }
+                                                    messages.lastOrNull()?.let { repository.markChatReadUpTo(it.createdAtEpochMs) }
+                                                }
                                             }
-                                        }
-                                        .padding(horizontal = if (hasNew) 12.dp else 11.dp, vertical = 10.dp),
-                                ) {
-                                    if (hasNew) {
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    ) {
                                         Text(
                                             text = if (unreadWhileScrolledUp > 9) "9+ new" else "$unreadWhileScrolledUp new",
                                             style = LoveTheme.type.buttonXsm,
                                             color = colors.textOnAction,
                                         )
+                                        LoveIcon(
+                                            iconRes = LoveIcons.ArrowDown,
+                                            contentDescription = "Jump to $unreadWhileScrolledUp new messages",
+                                            tint = colors.textOnAction,
+                                            size = 18.dp,
+                                        )
                                     }
-                                    LoveIcon(
-                                        iconRes = LoveIcons.ArrowDown,
-                                        contentDescription = if (hasNew) "Jump to $unreadWhileScrolledUp new messages" else "Jump to latest message",
-                                        tint = if (hasNew) colors.textOnAction else colors.textAccent,
-                                        size = 18.dp,
-                                    )
                                 }
                             }
                         }
@@ -1457,6 +1621,55 @@ fun ChatScreen(
                         }
                     }
                 } else {
+                    // + Attachment Tray (Photo/Video, GIFs, Any File)
+                    AnimatedVisibility(
+                        visible = showAttachMenu,
+                        enter = expandVertically(tween(160)) + fadeIn(tween(140)),
+                        exit = shrinkVertically(tween(140)) + fadeOut(tween(120)),
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = LoveSpacing.Space100, vertical = 4.dp)
+                                .clip(RoundedCornerShape(LoveRadius.R16))
+                                .background(colors.surfacePrimary.copy(alpha = 0.97f))
+                                .border(1.dp, colors.borderAction, RoundedCornerShape(LoveRadius.R16))
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                        ) {
+                            listOf(
+                                Triple("Photo / Video", LoveIcons.Images) {
+                                    showAttachMenu = false
+                                    mediaPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                                },
+                                Triple("GIFs", LoveIcons.Sparkle) {
+                                    showAttachMenu = false
+                                    showGifTray = !showGifTray
+                                },
+                                Triple("File", LoveIcons.File) {
+                                    showAttachMenu = false
+                                    filePicker.launch(arrayOf("*/*"))
+                                },
+                            ).forEach { (label, icon, onTap) ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .defaultMinSize(minHeight = 40.dp)
+                                        .clip(RoundedCornerShape(LoveRadius.R16))
+                                        .background(colors.surfaceSecondary)
+                                        .clickable { tapFeedback(); onTap() }
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                ) {
+                                    LoveIcon(iconRes = icon, contentDescription = label, tint = colors.textAccent, size = 16.dp)
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(text = label, style = LoveTheme.type.caption4, color = colors.textPrimary, maxLines = 1)
+                                }
+                            }
+                        }
+                    }
+
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(LoveSpacing.Space50),
@@ -1468,55 +1681,63 @@ fun ChatScreen(
                             .border(1.dp, colors.borderPrimary, RoundedCornerShape(LoveRadius.R24))
                             .padding(horizontal = LoveSpacing.Space75, vertical = LoveSpacing.Space75),
                     ) {
-                        // Filtered In-App Camera
-                        SpringRoundIconBtn(
-                            iconRes = LoveIcons.CameraPlus,
-                            contentDescription = "Camera",
-                            tint = colors.textAccent,
-                            containerColor = colors.surfaceAccentSubtle,
-                            borderColor = colors.borderAction,
-                            onClick = { tapFeedback(); onOpenCamera() },
-                        )
+                        if (composerExpanded) {
+                            // Tuck away left buttons under > while typing; tap > to expand tools again!
+                            SpringRoundIconBtn(
+                                iconRes = LoveIcons.CaretRight,
+                                contentDescription = "Show chat tools",
+                                tint = colors.textAccent,
+                                containerColor = colors.surfaceSecondary,
+                                onClick = {
+                                    tapFeedback()
+                                    composerExpanded = false
+                                },
+                            )
+                        } else {
+                            // 1. Filtered In-App Camera
+                            SpringRoundIconBtn(
+                                iconRes = LoveIcons.CameraPlus,
+                                contentDescription = "Camera",
+                                tint = colors.textAccent,
+                                containerColor = colors.surfaceAccentSubtle,
+                                borderColor = colors.borderAction,
+                                onClick = { tapFeedback(); onOpenCamera() },
+                            )
 
-                        // Gallery Photo / GIF / Video
-                        SpringRoundIconBtn(
-                            iconRes = LoveIcons.Images,
-                            contentDescription = "Pick photo, GIF or video",
-                            tint = colors.textPrimary,
-                            onClick = {
-                                tapFeedback()
-                                mediaPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
-                            },
-                        )
+                            // 2. + Attachments (Photo/Video, GIFs, Any File)
+                            SpringRoundIconBtn(
+                                iconRes = LoveIcons.Plus,
+                                contentDescription = "Attachments",
+                                tint = if (showAttachMenu) colors.textOnAction else colors.textPrimary,
+                                containerColor = if (showAttachMenu) colors.actionPrimary else colors.surfaceSecondary,
+                                onClick = {
+                                    tapFeedback()
+                                    showAttachMenu = !showAttachMenu
+                                },
+                            )
 
-                        // Real Meme & GIF tray toggle
-                        val gifBtnInteraction = remember { MutableInteractionSource() }
-                        val gifBtnPressed by gifBtnInteraction.collectIsPressedAsState()
-                        val gifBtnScale by animateFloatAsState(
-                            targetValue = if (gifBtnPressed && !reducedMotion) 0.90f else 1f,
-                            animationSpec = if (reducedMotion) tween(0) else spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium),
-                            label = "gif_btn_scale",
-                        )
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(40.dp)
-                                .graphicsLayer { scaleX = gifBtnScale; scaleY = gifBtnScale }
-                                .clip(CircleShape)
-                                .background(if (showGifTray) colors.actionPrimary else colors.surfaceSecondary)
-                                .clickable(
-                                    interactionSource = gifBtnInteraction,
-                                    indication = ripple(bounded = true, color = colors.textAccent),
-                                ) { tapFeedback(); showGifTray = !showGifTray },
-                        ) {
-                            Text(
-                                text = "GIF",
-                                style = LoveTheme.type.buttonXsm,
-                                color = if (showGifTray) colors.textOnAction else colors.textPrimary,
+                            // 3. Voice message Mic button (on the left!)
+                            SpringRoundIconBtn(
+                                iconRes = LoveIcons.Microphone,
+                                contentDescription = "Record voice message",
+                                tint = colors.textAccent,
+                                onClick = {
+                                    tapFeedback()
+                                    showAttachMenu = false
+                                    val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                                    if (granted) {
+                                        if (voiceRecorder.start()) {
+                                            isRecordingVoice = true
+                                            recordingElapsedMs = 0L
+                                        }
+                                    } else {
+                                        micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                    }
+                                },
                             )
                         }
 
-                        // Native AppCompatEditText supporting Gboard / HiOS / Samsung Keyboard GIFs & Stickers!
+                        // Native EditText supporting Facemoji Lite / Gboard GIFs & expands when tapped!
                         val textArgb = colors.textPrimary.toArgb()
                         val hintArgb = colors.textTertiary.toArgb()
                         val hintLabel = if (viewOnceEnabled) "View once..." else "Message or GIF..."
@@ -1536,8 +1757,15 @@ fun ChatScreen(
                                         setTextColor(textArgb)
                                         setHintTextColor(hintArgb)
                                         hint = hintLabel
+                                        onFocusChangedCallback = { focused ->
+                                            if (focused) {
+                                                composerExpanded = true
+                                                showAttachMenu = false
+                                            }
+                                        }
                                         onTextChangedCallback = { updated ->
                                             composerText = updated
+                                            if (updated.isNotEmpty()) composerExpanded = true
                                         }
                                         onReceiveKeyboardMedia = { bytes, mime ->
                                             scope.launch {
@@ -1566,26 +1794,6 @@ fun ChatScreen(
                         }
 
                         val hasText = composerText.isNotBlank()
-                        if (!hasText && editingMessage == null) {
-                            // Voice message Mic button
-                            SpringRoundIconBtn(
-                                iconRes = LoveIcons.Microphone,
-                                contentDescription = "Record voice message",
-                                tint = colors.textAccent,
-                                onClick = {
-                                    tapFeedback()
-                                    val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-                                    if (granted) {
-                                        if (voiceRecorder.start()) {
-                                            isRecordingVoice = true
-                                            recordingElapsedMs = 0L
-                                        }
-                                    } else {
-                                        micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                    }
-                                },
-                            )
-                        }
 
                         // Morphing Animated Send Arrow / Save Edit / Quick Heart button
                         val sendInteraction = remember { MutableInteractionSource() }
@@ -1692,7 +1900,16 @@ fun ChatScreen(
                     presence = presenceSummary,
                     messages = messages,
                     pinnedIds = pinnedIds,
+                    vaultById = vaultById,
                     onOpenVault = onOpenVault,
+                    onOpenSearch = { showSearchBar = true },
+                    onDownloadFile = { item, fileName ->
+                        scope.launch {
+                            repository.exportVaultFileToDownloads(item, fileName)
+                                .onSuccess { saved -> repository.showTopToast("Saved to Downloads/Love Connect/$saved") }
+                                .onFailure { err -> repository.showTopToast(err.message ?: "Download failed", isError = true) }
+                        }
+                    },
                     onJumpToMessage = { targetId ->
                         val targetIdx = timelineItems.indexOfFirst {
                             it is ChatTimelineItem.Bubble && it.message.id == targetId
@@ -2542,6 +2759,55 @@ private fun ChatBubbleItem(
                                 ) {
                                     Text(text = "Call back", style = LoveTheme.type.caption4, color = colors.textAccent)
                                 }
+                            }
+                        }
+                        message.msgType == "file" -> {
+                            val fileName = message.bodyText.ifBlank { syncedVaultItem?.caption ?: "Shared file" }
+                            val ext = fileName.substringAfterLast('.', "").uppercase().takeIf { it.isNotBlank() && it.length <= 5 } ?: "FILE"
+                            val sizeLabel = syncedVaultItem?.let {
+                                com.loveconnect.core.common.storage.VaultStorageCalculator.formatBytes(it.sizeBytes)
+                            }.orEmpty()
+                            val bubbleScope = rememberCoroutineScope()
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        val vItem = syncedVaultItem
+                                        if (vItem != null) {
+                                            bubbleScope.launch {
+                                                repository.exportVaultFileToDownloads(vItem, fileName)
+                                                    .onSuccess { saved -> repository.showTopToast("Saved to Downloads/Love Connect/$saved") }
+                                                    .onFailure { err -> repository.showTopToast(err.message ?: "Download failed", isError = true) }
+                                            }
+                                        }
+                                    },
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(RoundedCornerShape(LoveRadius.R12))
+                                        .background(colors.surfaceSecondary),
+                                ) {
+                                    LoveIcon(iconRes = LoveIcons.File, contentDescription = null, tint = colors.iconAccent, size = 20.dp)
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = fileName,
+                                        style = LoveTheme.type.title4,
+                                        color = colors.textPrimary,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = "$ext${if (sizeLabel.isNotBlank()) " · $sizeLabel" else ""} · Tap to download",
+                                        style = LoveTheme.type.caption5,
+                                        color = colors.textSecondary,
+                                    )
+                                }
+                                LoveIcon(iconRes = LoveIcons.Download, contentDescription = "Download file", tint = colors.textAccent, size = 18.dp)
                             }
                         }
                         message.msgType == "voice" -> {

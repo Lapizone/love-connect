@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.media.ExifInterface
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -16,6 +17,13 @@ import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.video.FileOutputOptions
+import androidx.camera.video.Quality
+import androidx.camera.video.QualitySelector
+import androidx.camera.video.Recorder
+import androidx.camera.video.Recording
+import androidx.camera.video.VideoCapture
+import androidx.camera.video.VideoRecordEvent
 import androidx.camera.view.PreviewView
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -30,7 +38,10 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -79,6 +90,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.loveconnect.app.data.LoveRepository
 import com.loveconnect.core.common.model.PhotoFilterPreset
+import com.loveconnect.core.common.model.VaultScope
 import com.loveconnect.core.database.prefs.CoupleProfilePrefs
 import com.loveconnect.core.designsystem.components.LocalLoveTapFeedback
 import com.loveconnect.core.designsystem.components.LoveButton
@@ -142,6 +154,12 @@ fun InAppCameraScreen(
     var showShutterFlash by remember { mutableStateOf(false) }
     var capturedFile by remember { mutableStateOf<File?>(null) }
     var editableBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var collageMode by remember { mutableStateOf(false) }
+    var collageBitmaps by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
+    var showCollageStudio by remember { mutableStateOf(false) }
+    var activeRecording by remember { mutableStateOf<Recording?>(null) }
+    var isRecordingVideo by remember { mutableStateOf(false) }
+    var recordingElapsedSec by remember { mutableIntStateOf(0) }
     var isCapturing by remember { mutableStateOf(false) }
     var statusError by remember { mutableStateOf<String?>(null) }
     var boundProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
@@ -190,10 +208,29 @@ fun InAppCameraScreen(
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
             .build()
     }
+    val videoCapture = remember {
+        VideoCapture.withOutput(
+            Recorder.Builder()
+                .setQualitySelector(QualitySelector.from(Quality.HD))
+                .build(),
+        )
+    }
+
+    LaunchedEffect(isRecordingVideo) {
+        if (!isRecordingVideo) {
+            recordingElapsedSec = 0
+            return@LaunchedEffect
+        }
+        while (isRecordingVideo) {
+            delay(1_000L)
+            recordingElapsedSec++
+        }
+    }
 
     DisposableEffect(Unit) {
         onDispose {
             isDisposed = true
+            runCatching { activeRecording?.stop() }
             runCatching { boundProvider?.unbindAll() }
             capturedFile?.let { runCatching { it.delete() } }
             editableBitmap = null
@@ -208,7 +245,16 @@ fun InAppCameraScreen(
         runCatching { f.delete() }
         capturedFile = null
         if (bmp != null) {
-            editableBitmap = bmp
+            if (collageMode) {
+                if (collageBitmaps.size < 6) {
+                    collageBitmaps = collageBitmaps + bmp
+                    repository.showTopToast("Collage ${collageBitmaps.size}/6")
+                } else {
+                    repository.showTopToast("Max 6 photos per collage")
+                }
+            } else {
+                editableBitmap = bmp
+            }
         } else {
             statusError = "Could not load captured photo"
         }
@@ -281,13 +327,92 @@ fun InAppCameraScreen(
         }
     }
 
+    fun startVideoRecording() {
+        if (isRecordingVideo || isCapturing) return
+        statusError = null
+        val mp4File = File(context.cacheDir, "lc_vid_${System.currentTimeMillis()}.mp4")
+        val outputOpts = FileOutputOptions.Builder(mp4File).build()
+        val pending = videoCapture.output.prepareRecording(context, outputOpts).apply {
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                withAudioEnabled()
+            }
+        }
+        isRecordingVideo = true
+        recordingElapsedSec = 0
+        repository.haptics.tick()
+        repository.sfx.playTap()
+        activeRecording = pending.start(ContextCompat.getMainExecutor(context)) { event ->
+            if (event is VideoRecordEvent.Finalize) {
+                isRecordingVideo = false
+                activeRecording = null
+                if (!event.hasError() && !isDisposed) {
+                    scope.launch {
+                        runCatching {
+                            val saved = repository.importMediaToEncryptedVault(
+                                sourceUri = Uri.fromFile(mp4File),
+                                scope = VaultScope.SHARED,
+                                albumName = "Camera Video",
+                                caption = "Recorded video",
+                                viewOnce = viewOnce,
+                                explicitMimeType = "video/mp4",
+                            )
+                            if (defaultSendToChat) {
+                                repository.sendTextMessage(
+                                    text = "Video (${saved.sizeBytes / 1024} KB)",
+                                    msgType = "video",
+                                    vaultItemId = saved.id,
+                                    viewOnce = viewOnce,
+                                )
+                            }
+                            runCatching { mp4File.delete() }
+                            repository.showTopToast(if (defaultSendToChat) "Video sent to ${profile.partnerName}" else "Video saved to Vault")
+                            onDone()
+                        }.onFailure {
+                            runCatching { mp4File.delete() }
+                            statusError = "Could not save recorded video"
+                        }
+                    }
+                } else {
+                    runCatching { mp4File.delete() }
+                    if (event.hasError()) {
+                        statusError = "Video recording failed"
+                    }
+                }
+            }
+        }
+    }
+
+    fun stopVideoRecording() {
+        runCatching { activeRecording?.stop() }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color(0xFF0A0A0B)),
     ) {
         val editing = editableBitmap
-        if (editing != null && !editing.isRecycled) {
+        if (showCollageStudio && collageBitmaps.size >= 2) {
+            CollageStudioScreen(
+                bitmaps = collageBitmaps,
+                partnerName = profile.partnerName,
+                allowChatSend = true,
+                onConfirmSend = { jpeg, caption, overlayText, filter, toChat, toWidget, vaultScope, isViewOnce ->
+                    repository.sendEditedPhoto(
+                        renderedJpegBytes = jpeg,
+                        scope = vaultScope,
+                        caption = caption.ifBlank { "Collage" },
+                        overlayText = overlayText,
+                        filterId = filter.id,
+                        sendToChat = toChat,
+                        sendToWidget = toWidget,
+                        viewOnce = isViewOnce,
+                    )
+                    onDone()
+                },
+                onBack = { showCollageStudio = false },
+            )
+        } else if (editing != null && !editing.isRecycled) {
             PhotoEditorSurface(
                 sourceBitmap = editing,
                 initialFilter = activeFilter,
@@ -365,7 +490,11 @@ fun InAppCameraScreen(
                         }
                         val selector = if (useBackCamera) CameraSelector.DEFAULT_BACK_CAMERA else CameraSelector.DEFAULT_FRONT_CAMERA
                         provider.unbindAll()
-                        boundCamera = provider.bindToLifecycle(lifecycleOwner, selector, preview, imageCapture)
+                        boundCamera = runCatching {
+                            provider.bindToLifecycle(lifecycleOwner, selector, preview, imageCapture, videoCapture)
+                        }.getOrElse {
+                            provider.bindToLifecycle(lifecycleOwner, selector, preview, imageCapture)
+                        }
                     }.onFailure {
                         statusError = "Camera preview unavailable on this lens"
                     }
@@ -485,7 +614,7 @@ fun InAppCameraScreen(
                 Box(modifier = Modifier.fillMaxSize().background(Color.White.copy(alpha = 0.72f)))
             }
 
-            // Top Camera Bar: Close | Filter/Mode Pill | Timer + Flash
+            // Top Camera Bar: Close | Collage + Timer + Flash
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -499,20 +628,29 @@ fun InAppCameraScreen(
                     contentDescription = "Close camera",
                     onClick = { tapFeedback(); onDone() },
                 )
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(LoveRadius.Full))
-                        .background(Color(0x99161416))
-                        .border(1.dp, Color(0x44FFFFFF), RoundedCornerShape(LoveRadius.Full))
-                        .padding(horizontal = LoveSpacing.Space100, vertical = LoveSpacing.Space50),
-                ) {
-                    Text(
-                        text = if (defaultSendToWidget && activeFilter == PhotoFilterPreset.NORMAL) "Widget snap · Auto-Vault" else activeFilter.label,
-                        style = LoveTheme.type.caption3,
-                        color = Color.White,
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = LoveSpacing.MinTouchTarget)
+                            .clip(RoundedCornerShape(LoveRadius.Full))
+                            .background(if (collageMode) colors.actionPrimary else Color(0xFF1E1B1D).copy(alpha = 0.85f))
+                            .border(1.dp, if (collageMode) colors.actionPrimary else Color(0xFF3E383B), RoundedCornerShape(LoveRadius.Full))
+                            .clickable {
+                                tapFeedback()
+                                collageMode = !collageMode
+                                if (!collageMode) {
+                                    collageBitmaps = emptyList()
+                                }
+                            }
+                            .padding(horizontal = 12.dp),
+                    ) {
+                        Text(
+                            text = if (collageMode) "Collage (${collageBitmaps.size})" else "Collage",
+                            style = LoveTheme.type.caption3,
+                            color = if (collageMode) colors.textOnAction else Color.White,
+                        )
+                    }
                     // Countdown Timer Toggle (Off -> 3s -> 5s)
                     Box(
                         contentAlignment = Alignment.Center,
@@ -576,6 +714,41 @@ fun InAppCameraScreen(
                     .navigationBarsPadding()
                     .padding(bottom = LoveSpacing.Space200),
             ) {
+                if (isRecordingVideo) {
+                    val mins = recordingElapsedSec / 60
+                    val secs = recordingElapsedSec % 60
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(LoveRadius.Full))
+                            .background(Color(0xCCDC2626))
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                    ) {
+                        Text(
+                            text = "REC %02d:%02d".format(mins, secs),
+                            style = LoveTheme.type.caption3,
+                            color = Color.White,
+                        )
+                    }
+                } else if (collageMode && collageBitmaps.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(LoveRadius.Full))
+                            .background(if (collageBitmaps.size >= 2) colors.actionPrimary else Color(0xB3161416))
+                            .border(1.dp, Color(0x55FFFFFF), RoundedCornerShape(LoveRadius.Full))
+                            .clickable(enabled = collageBitmaps.size >= 2) {
+                                tapFeedback()
+                                showCollageStudio = true
+                            }
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                    ) {
+                        Text(
+                            text = if (collageBitmaps.size >= 2) "Make Collage (${collageBitmaps.size})" else "Snap ${collageBitmaps.size}/6 for collage",
+                            style = LoveTheme.type.caption3,
+                            color = if (collageBitmaps.size >= 2) colors.textOnAction else Color.White,
+                        )
+                    }
+                }
+
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(LoveSpacing.Space75),
                     modifier = Modifier
@@ -635,16 +808,34 @@ fun InAppCameraScreen(
                             .size(78.dp)
                             .graphicsLayer { scaleX = shutterScale; scaleY = shutterScale }
                             .clip(CircleShape)
-                            .border(4.dp, Color.White, CircleShape)
-                            .clickable(enabled = !isCapturing && countdownRemaining == 0) {
-                                startShutterOrCountdown()
+                            .border(4.dp, if (isRecordingVideo) Color(0xFFEF4444) else Color.White, CircleShape)
+                            .pointerInput(isCapturing, countdownRemaining, collageMode, timerSeconds) {
+                                awaitEachGesture {
+                                    awaitFirstDown(requireUnconsumed = false)
+                                    if (isCapturing || countdownRemaining > 0) return@awaitEachGesture
+                                    var videoStarted = false
+                                    val holdJob = scope.launch {
+                                        delay(350L)
+                                        if (!collageMode && timerSeconds == 0 && !isCapturing && countdownRemaining == 0) {
+                                            videoStarted = true
+                                            startVideoRecording()
+                                        }
+                                    }
+                                    waitForUpOrCancellation()
+                                    holdJob.cancel()
+                                    if (videoStarted || isRecordingVideo) {
+                                        stopVideoRecording()
+                                    } else {
+                                        startShutterOrCountdown()
+                                    }
+                                }
                             },
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(62.dp)
-                                .clip(CircleShape)
-                                .background(colors.actionPrimary),
+                                .size(if (isRecordingVideo) 32.dp else 62.dp)
+                                .clip(if (isRecordingVideo) RoundedCornerShape(LoveRadius.R8) else CircleShape)
+                                .background(if (isRecordingVideo) Color(0xFFEF4444) else colors.actionPrimary),
                         )
                     }
 

@@ -93,4 +93,6 @@ object LoveIcons {
     @DrawableRes val House = R.drawable.ic_ph_house
     @DrawableRes val Briefcase = R.drawable.ic_ph_briefcase
     @DrawableRes val Star = R.drawable.ic_ph_star
+    @DrawableRes val Search = R.drawable.ic_ph_magnifying_glass
+    @DrawableRes val File = R.drawable.ic_ph_file_text
 }
