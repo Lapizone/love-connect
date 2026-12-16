@@ -47,6 +47,19 @@ interface EncryptedBlobStore {
         remoteFileId: String,
         oauthAccessToken: String,
     )
+
+    suspend fun findBackupFileId(
+        oauthAccessToken: String,
+        sharedFolderId: String,
+        fileName: String = "loveconnect-backup-v1.lcbackup",
+    ): String?
+
+    suspend fun upsertEncryptedBackup(
+        backupFile: File,
+        oauthAccessToken: String,
+        sharedFolderId: String,
+        fileName: String = "loveconnect-backup-v1.lcbackup",
+    ): String
 }
 
 @Serializable
@@ -68,19 +81,19 @@ private data class DriveCreateFileMeta(
 )
 
 @Serializable
-private data class DriveSharePermissionReq(
+internal data class DriveSharePermissionReq(
     val role: String = "writer",
     val type: String = "user",
     val emailAddress: String,
 )
 
 /**
- * Zero-Extra-Cost 5 TB Google Family Drive Encrypted Blob Store.
+ * Zero-Extra-Cost Encrypted Cloud Drive Blob Store.
  *
  * - PRIVATE_MINE items upload as opaque `application/octet-stream` `.lcvault` ciphertext into the user's
  *   hidden `appDataFolder` (completely invisible in Google Drive UI, Google Photos, and Android Gallery).
  * - SHARED / FOR_PARTNER items upload as opaque ciphertext into an app-managed folder under `drive.file`
- *   shared exclusively between the two partners' Google Family accounts.
+ *   shared exclusively between the two partners' Google accounts.
  */
 class GoogleDriveVaultStore(
     private val httpClient: OkHttpClient,
@@ -98,7 +111,16 @@ class GoogleDriveVaultStore(
         return URLEncoder.encode(id, "UTF-8")
     }
 
-    private val json = Json { ignoreUnknownKeys = true }
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+
+    internal fun encodeSharePermissionJson(partnerEmail: String): String =
+        json.encodeToString(
+            DriveSharePermissionReq.serializer(),
+            DriveSharePermissionReq(emailAddress = partnerEmail.trim()),
+        )
 
     override suspend fun uploadEncryptedBlob(
         encryptedFile: File,
@@ -251,10 +273,7 @@ class GoogleDriveVaultStore(
         oauthAccessToken: String,
     ) = withContext(Dispatchers.IO) {
         val safeFolderId = requireValidDriveId(folderId)
-        val payload = json.encodeToString(
-            DriveSharePermissionReq.serializer(),
-            DriveSharePermissionReq(emailAddress = partnerEmail.trim()),
-        )
+        val payload = encodeSharePermissionJson(partnerEmail)
 
         val request = Request.Builder()
             .url("https://www.googleapis.com/drive/v3/files/$safeFolderId/permissions?sendNotificationEmail=false")
@@ -284,6 +303,87 @@ class GoogleDriveVaultStore(
             if (!resp.isSuccessful && resp.code != 404) {
                 throw IOException("Google Drive delete failed (${resp.code})")
             }
+        }
+    }
+
+    override suspend fun findBackupFileId(
+        oauthAccessToken: String,
+        sharedFolderId: String,
+        fileName: String,
+    ): String? = withContext(Dispatchers.IO) {
+        val safeFolderId = requireValidDriveId(sharedFolderId)
+        val safeName = fileName.replace("\\", "").replace("'", "").trim().ifBlank { "loveconnect-backup-v1.lcbackup" }
+        val query = URLEncoder.encode(
+            "name='$safeName' and '$safeFolderId' in parents and trashed=false",
+            "UTF-8",
+        )
+        val req = Request.Builder()
+            .url("https://www.googleapis.com/drive/v3/files?q=$query&fields=files(id,name)&pageSize=1")
+            .header("Authorization", "Bearer $oauthAccessToken")
+            .get()
+            .build()
+        httpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return@withContext null
+            val body = resp.body?.string().orEmpty()
+            runCatching {
+                json.decodeFromString(DriveFileListResponse.serializer(), body).files.firstOrNull()?.id
+            }.getOrNull()
+        }
+    }
+
+    override suspend fun upsertEncryptedBackup(
+        backupFile: File,
+        oauthAccessToken: String,
+        sharedFolderId: String,
+        fileName: String,
+    ): String = withContext(Dispatchers.IO) {
+        require(backupFile.exists() && backupFile.length() > 0L) { "Backup file missing" }
+        val safeFolderId = requireValidDriveId(sharedFolderId)
+        val safeName = fileName.replace("\\", "").replace("'", "").trim().ifBlank { "loveconnect-backup-v1.lcbackup" }
+        val existingId = findBackupFileId(oauthAccessToken, safeFolderId, safeName)
+
+        if (!existingId.isNullOrBlank()) {
+            val safeExistingId = requireValidDriveId(existingId)
+            val patchReq = Request.Builder()
+                .url("https://www.googleapis.com/upload/drive/v3/files/$safeExistingId?uploadType=media")
+                .header("Authorization", "Bearer $oauthAccessToken")
+                .patch(backupFile.asRequestBody("application/octet-stream".toMediaType()))
+                .build()
+            httpClient.newCall(patchReq).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw IOException(friendlyDriveError(resp.code, body))
+                }
+                return@withContext json.decodeFromString(DriveFileResponse.serializer(), body).id
+            }
+        }
+
+        val metadataJson = json.encodeToString(
+            DriveCreateFileMeta.serializer(),
+            DriveCreateFileMeta(
+                name = safeName,
+                mimeType = "application/octet-stream",
+                parents = listOf(safeFolderId),
+            ),
+        )
+        val multipartBody = MultipartBody.Builder()
+            .setType("multipart/related".toMediaType())
+            .addPart(metadataJson.toRequestBody("application/json; charset=UTF-8".toMediaType()))
+            .addPart(backupFile.asRequestBody("application/octet-stream".toMediaType()))
+            .build()
+
+        val createReq = Request.Builder()
+            .url("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name")
+            .header("Authorization", "Bearer $oauthAccessToken")
+            .post(multipartBody)
+            .build()
+
+        httpClient.newCall(createReq).execute().use { resp ->
+            val body = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                throw IOException(friendlyDriveError(resp.code, body))
+            }
+            json.decodeFromString(DriveFileResponse.serializer(), body).id
         }
     }
 }

@@ -8,6 +8,7 @@ import coil3.SingletonImageLoader
 import coil3.gif.AnimatedImageDecoder
 import coil3.gif.GifDecoder
 import com.loveconnect.app.update.AppUpdateCheckWorker
+import com.loveconnect.app.worker.DailyBackupAndPruneWorker
 import dagger.hilt.android.HiltAndroidApp
 import org.maplibre.android.MapLibre
 
@@ -17,6 +18,7 @@ class LoveConnectApplication : Application(), SingletonImageLoader.Factory {
         super.onCreate()
         runCatching { MapLibre.getInstance(this) }
         runCatching { AppUpdateCheckWorker.schedule(this) }
+        runCatching { DailyBackupAndPruneWorker.schedule(this) }
     }
 
     override fun newImageLoader(context: PlatformContext): ImageLoader {

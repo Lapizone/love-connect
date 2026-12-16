@@ -14,7 +14,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -57,7 +59,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -71,7 +77,9 @@ import com.loveconnect.app.util.BiometricAuthHelper
 import com.loveconnect.app.util.BiometricOutcome
 import com.loveconnect.app.util.DriveAuthResult
 import com.loveconnect.app.util.GoogleDriveAuthHelper
+import com.loveconnect.app.worker.DailyBackupAndPruneWorker
 import com.loveconnect.core.common.model.SfxSoundPack
+import com.loveconnect.core.common.storage.VaultStorageCalculator
 import com.loveconnect.core.common.model.SurfaceSlot
 import com.loveconnect.core.common.time.GpsPausePreset
 import com.loveconnect.core.common.time.LoveTimeFormatter
@@ -96,7 +104,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.text.SimpleDateFormat
 import java.time.LocalDate
+import java.util.Date
+import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -107,11 +118,22 @@ fun SettingsScreen(
 ) {
     val colors = LoveTheme.colors
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
+    val scrollState = rememberScrollState()
+    val sectionY = remember { mutableMapOf<String, Int>() }
     val tapFeedback = LocalLoveTapFeedback.current
     val profile by repository.profileFlow.collectAsStateWithLifecycle(initialValue = CoupleProfilePrefs())
+    val vaultItems by repository.vaultAllFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val updateState by appUpdateManager.state.collectAsStateWithLifecycle()
     var canInstallApks by remember { mutableStateOf(appUpdateManager.canInstallPackages()) }
+    var isEditingProfile by remember { mutableStateOf(false) }
+    var isBackingUpNow by remember { mutableStateOf(false) }
+    var isRestoringNow by remember { mutableStateOf(false) }
+    var storageUsage by remember { mutableStateOf(0L to 0L) }
+    LaunchedEffect(vaultItems.size, profile.lastCloudBackupEpochMs) {
+        storageUsage = withContext(Dispatchers.IO) { repository.calculateLocalStorageUsage() }
+    }
 
     var myName by remember { mutableStateOf(profile.myName) }
     var partnerName by remember { mutableStateOf(profile.partnerName) }
@@ -135,6 +157,38 @@ fun SettingsScreen(
     var showPet by remember { mutableStateOf(profile.showPetCompanion) }
     var tapEffects by remember { mutableStateOf(profile.screenTapEffectsEnabled) }
     var partnerEmail by remember { mutableStateOf(profile.partnerGoogleEmail) }
+    var dailyAutoBackup by remember { mutableStateOf(profile.dailyAutoBackupEnabled) }
+    var backupWifiOnly by remember { mutableStateOf(profile.backupWifiOnly) }
+
+    fun persistInstantSettings(toastMessage: String? = null) {
+        val safeDate = runCatching { LocalDate.parse(startDateIso).toString() }.getOrElse { profile.relationshipStartIso }
+        scope.launch {
+            repository.updateSettingsProfile(
+                myName = myName,
+                partnerName = partnerName,
+                startDateIso = safeDate,
+                monthEndPolicy = monthEndPolicy,
+                defaultPauseMinutes = defaultPauseMin,
+                vaultBiometricLock = vaultBio,
+                flagSecureVault = flagSecure,
+                quietHoursEnabled = quietHours,
+                discreetLockscreenNotifs = discreetNotifs,
+                paperGrainEnabled = paperGrain,
+                soundEffectsEnabled = soundEffects,
+                hapticsEnabled = hapticsEnabled,
+                sfxPack = sfxPack,
+                callRingtoneUri = callRingtoneUri,
+                notificationSoundUri = notifSoundUri,
+                showBloomCompanion = showBloom,
+                use24HourTime = use24HourTime,
+                showPetCompanion = showPet,
+                screenTapEffectsEnabled = tapEffects,
+                myBirthdayIso = myBirthdayIso,
+                partnerBirthdayIso = partnerBirthdayIso,
+            )
+            if (toastMessage != null) repository.showTopToast(toastMessage)
+        }
+    }
 
     var hasNotifPerm by remember {
         mutableStateOf(
@@ -209,9 +263,9 @@ fun SettingsScreen(
                         .onSuccess {
                             val syncRes = repository.syncAllPendingVaultItemsToDrive(token).getOrNull()
                             val msg = when {
-                                syncRes == null -> "5 TB Shared Google Drive connected!"
-                                syncRes.second == 0 && syncRes.first > 0 -> "Backed up ${syncRes.first} items to 5 TB Drive!"
-                                syncRes.second == 0 -> "5 TB Shared Google Drive synced!"
+                                syncRes == null -> "Cloud Drive connected!"
+                                syncRes.second == 0 && syncRes.first > 0 -> "Backed up ${syncRes.first} items to Cloud Drive!"
+                                syncRes.second == 0 -> "Cloud Drive synced!"
                                 else -> "Backed up ${syncRes.first} (${syncRes.second} pending)"
                             }
                             repository.showTopToast(msg)
@@ -269,6 +323,8 @@ fun SettingsScreen(
         showPet = profile.showPetCompanion
         tapEffects = profile.screenTapEffectsEnabled
         if (partnerEmail.isBlank()) partnerEmail = profile.partnerGoogleEmail
+        dailyAutoBackup = profile.dailyAutoBackupEnabled
+        backupWifiOnly = profile.backupWifiOnly
     }
 
     val myAvatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
@@ -318,7 +374,7 @@ fun SettingsScreen(
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .imePadding()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scrollState)
                 .padding(horizontal = LoveSpacing.Space200, vertical = LoveSpacing.Space200),
             verticalArrangement = Arrangement.spacedBy(LoveSpacing.Space200),
         ) {
@@ -341,9 +397,60 @@ fun SettingsScreen(
                 Text(text = "Settings", style = LoveTheme.type.heading5, color = colors.textPrimary)
             }
 
-            // 1. Couple Profile & Live-Synced Portraits
-            LoveCard(outerRadius = LoveRadius.R24, modifier = Modifier.fillMaxWidth()) {
-                Text(text = "Profile & portraits", style = LoveTheme.type.title2, color = colors.textPrimary)
+            // Quick-Jump Section Chips
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(LoveSpacing.Space75),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+            ) {
+                listOf(
+                    "profile" to "Profile",
+                    "cloud" to "Cloud",
+                    "audio" to "Audio",
+                    "privacy" to "Privacy",
+                    "storage" to "Storage",
+                    "updates" to "Updates",
+                ).forEach { (key, label) ->
+                    LoveSelectChip(
+                        label = label,
+                        selected = false,
+                        onClick = {
+                            tapFeedback()
+                            val targetY = sectionY[key] ?: 0
+                            scope.launch { scrollState.animateScrollTo(targetY) }
+                        },
+                    )
+                }
+            }
+
+            // 1. Couple Profile & Live-Synced Portraits (View mode + inline Edit & Save!)
+            LoveCard(
+                outerRadius = LoveRadius.R24,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onGloballyPositioned { sectionY["profile"] = it.positionInParent().y.toInt() },
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        LoveIcon(iconRes = LoveIcons.Users, contentDescription = null, tint = colors.textAccent, size = 20.dp)
+                        Spacer(modifier = Modifier.width(LoveSpacing.Space75))
+                        Text(text = "Profile & dates", style = LoveTheme.type.title2, color = colors.textPrimary)
+                    }
+                    LoveStatusPill(
+                        label = if (isEditingProfile) "Done" else "Edit",
+                        iconRes = if (isEditingProfile) LoveIcons.Check else LoveIcons.Sparkle,
+                        tone = colors.textAccent,
+                        modifier = Modifier.clickable {
+                            tapFeedback()
+                            isEditingProfile = !isEditingProfile
+                        },
+                    )
+                }
                 Spacer(modifier = Modifier.height(LoveSpacing.Space50))
                 Text(
                     text = "Your photo syncs automatically to Home, Chat, and your Atlas map pin.",
@@ -376,98 +483,130 @@ fun SettingsScreen(
                     )
                 }
 
-                Spacer(modifier = Modifier.height(LoveSpacing.Space200))
-
-                Row(horizontalArrangement = Arrangement.spacedBy(LoveSpacing.Space100)) {
-                    OutlinedTextField(
-                        value = myName,
-                        onValueChange = { myName = it },
-                        label = { Text("Your name") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(LoveRadius.R16),
-                        modifier = Modifier.weight(1f),
+                if (!isEditingProfile) {
+                    Spacer(modifier = Modifier.height(LoveSpacing.Space100))
+                    Text(
+                        text = "${myName.ifBlank { "You" }} & ${partnerName.ifBlank { "Partner" }} · Anniversary: $startDateIso",
+                        style = LoveTheme.type.body6,
+                        color = colors.textPrimary,
                     )
-                    OutlinedTextField(
-                        value = partnerName,
-                        onValueChange = { partnerName = it },
-                        label = { Text("Partner's name") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(LoveRadius.R16),
-                        modifier = Modifier.weight(1f),
-                    )
+                    val bdaySummary = buildString {
+                        if (myBirthdayIso.isNotBlank()) append("Your birthday: $myBirthdayIso")
+                        if (partnerBirthdayIso.isNotBlank()) {
+                            if (isNotEmpty()) append(" · ")
+                            append("${partnerName.ifBlank { "Partner" }}: $partnerBirthdayIso")
+                        }
+                    }
+                    if (bdaySummary.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(LoveSpacing.Space50))
+                        Text(text = bdaySummary, style = LoveTheme.type.caption5, color = colors.textSecondary)
+                    }
                 }
 
-                Spacer(modifier = Modifier.height(LoveSpacing.Space100))
-
-                LoveDatePickerField(
-                    label = "Anniversary start date",
-                    dateIso = startDateIso,
-                    onDateSelected = { startDateIso = it },
-                )
-
-                Spacer(modifier = Modifier.height(LoveSpacing.Space100))
-                Text(text = "Birthdays (auto-added to calendar)", style = LoveTheme.type.title4, color = colors.textPrimary)
-                Spacer(modifier = Modifier.height(LoveSpacing.Space50))
-                Text(
-                    text = "Saved here and shown yearly on Shared Calendar & your Us banner automatically.",
-                    style = LoveTheme.type.caption5,
-                    color = colors.textSecondary,
-                )
-                Spacer(modifier = Modifier.height(LoveSpacing.Space75))
-                LoveDatePickerField(
-                    label = "${myName.ifBlank { "Your" }}'s birthday",
-                    dateIso = myBirthdayIso,
-                    emptyPlaceholder = "Tap to set your birthday",
-                    defaultPickerDate = LocalDate.of(2000, 1, 1),
-                    onDateSelected = { picked ->
-                        myBirthdayIso = picked
-                        scope.launch {
-                            repository.saveBirthdays(myBirthdayIso = picked, partnerBirthdayIso = partnerBirthdayIso)
-                            repository.showTopToast("Birthday saved to calendar")
+                AnimatedVisibility(visible = isEditingProfile) {
+                    Column {
+                        Spacer(modifier = Modifier.height(LoveSpacing.Space200))
+                        Row(horizontalArrangement = Arrangement.spacedBy(LoveSpacing.Space100)) {
+                            OutlinedTextField(
+                                value = myName,
+                                onValueChange = { myName = it },
+                                label = { Text("Your name") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(LoveRadius.R16),
+                                modifier = Modifier.weight(1f),
+                            )
+                            OutlinedTextField(
+                                value = partnerName,
+                                onValueChange = { partnerName = it },
+                                label = { Text("Partner's name") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(LoveRadius.R16),
+                                modifier = Modifier.weight(1f),
+                            )
                         }
-                    },
-                )
-                Spacer(modifier = Modifier.height(LoveSpacing.Space75))
-                LoveDatePickerField(
-                    label = "${partnerName.ifBlank { "Partner" }}'s birthday",
-                    dateIso = partnerBirthdayIso,
-                    emptyPlaceholder = "Tap to set partner's birthday",
-                    defaultPickerDate = LocalDate.of(2000, 1, 1),
-                    onDateSelected = { picked ->
-                        partnerBirthdayIso = picked
-                        scope.launch {
-                            repository.saveBirthdays(myBirthdayIso = myBirthdayIso, partnerBirthdayIso = picked)
-                            repository.showTopToast("Partner's birthday saved to calendar")
+                        Spacer(modifier = Modifier.height(LoveSpacing.Space100))
+                        LoveDatePickerField(
+                            label = "Anniversary start date",
+                            dateIso = startDateIso,
+                            onDateSelected = { startDateIso = it },
+                        )
+                        Spacer(modifier = Modifier.height(LoveSpacing.Space100))
+                        Text(text = "Birthdays (auto-added to calendar)", style = LoveTheme.type.title4, color = colors.textPrimary)
+                        Spacer(modifier = Modifier.height(LoveSpacing.Space75))
+                        LoveDatePickerField(
+                            label = "${myName.ifBlank { "Your" }}'s birthday",
+                            dateIso = myBirthdayIso,
+                            emptyPlaceholder = "Tap to set your birthday",
+                            defaultPickerDate = LocalDate.of(2000, 1, 1),
+                            onDateSelected = { picked ->
+                                myBirthdayIso = picked
+                                scope.launch {
+                                    repository.saveBirthdays(myBirthdayIso = picked, partnerBirthdayIso = partnerBirthdayIso)
+                                    repository.showTopToast("Birthday saved to calendar")
+                                }
+                            },
+                        )
+                        Spacer(modifier = Modifier.height(LoveSpacing.Space75))
+                        LoveDatePickerField(
+                            label = "${partnerName.ifBlank { "Partner" }}'s birthday",
+                            dateIso = partnerBirthdayIso,
+                            emptyPlaceholder = "Tap to set partner's birthday",
+                            defaultPickerDate = LocalDate.of(2000, 1, 1),
+                            onDateSelected = { picked ->
+                                partnerBirthdayIso = picked
+                                scope.launch {
+                                    repository.saveBirthdays(myBirthdayIso = myBirthdayIso, partnerBirthdayIso = picked)
+                                    repository.showTopToast("Partner's birthday saved to calendar")
+                                }
+                            },
+                        )
+                        Spacer(modifier = Modifier.height(LoveSpacing.Space100))
+                        Text(text = "Month-end monthsary rule", style = LoveTheme.type.title4, color = colors.textPrimary)
+                        Spacer(modifier = Modifier.height(LoveSpacing.Space75))
+                        Row(horizontalArrangement = Arrangement.spacedBy(LoveSpacing.Space75), modifier = Modifier.fillMaxWidth()) {
+                            LoveButton(
+                                text = "Last day",
+                                variant = if (monthEndPolicy == MonthEndPolicy.LAST_DAY_OF_MONTH) LoveButtonVariant.Primary else LoveButtonVariant.Secondary,
+                                onClick = { monthEndPolicy = MonthEndPolicy.LAST_DAY_OF_MONTH },
+                                modifier = Modifier.weight(1f),
+                            )
+                            LoveButton(
+                                text = "1st of next",
+                                variant = if (monthEndPolicy == MonthEndPolicy.FIRST_OF_NEXT_MONTH) LoveButtonVariant.Primary else LoveButtonVariant.Secondary,
+                                onClick = { monthEndPolicy = MonthEndPolicy.FIRST_OF_NEXT_MONTH },
+                                modifier = Modifier.weight(1f),
+                            )
                         }
-                    },
-                )
-
-                Spacer(modifier = Modifier.height(LoveSpacing.Space100))
-                Text(text = "Month-end monthsary rule", style = LoveTheme.type.title4, color = colors.textPrimary)
-                Spacer(modifier = Modifier.height(LoveSpacing.Space75))
-                Row(horizontalArrangement = Arrangement.spacedBy(LoveSpacing.Space75), modifier = Modifier.fillMaxWidth()) {
-                    LoveButton(
-                        text = "Last day",
-                        variant = if (monthEndPolicy == MonthEndPolicy.LAST_DAY_OF_MONTH) LoveButtonVariant.Primary else LoveButtonVariant.Secondary,
-                        onClick = { monthEndPolicy = MonthEndPolicy.LAST_DAY_OF_MONTH },
-                        modifier = Modifier.weight(1f),
-                    )
-                    LoveButton(
-                        text = "1st of next",
-                        variant = if (monthEndPolicy == MonthEndPolicy.FIRST_OF_NEXT_MONTH) LoveButtonVariant.Primary else LoveButtonVariant.Secondary,
-                        onClick = { monthEndPolicy = MonthEndPolicy.FIRST_OF_NEXT_MONTH },
-                        modifier = Modifier.weight(1f),
-                    )
+                        Spacer(modifier = Modifier.height(LoveSpacing.Space100))
+                        Row(horizontalArrangement = Arrangement.spacedBy(LoveSpacing.Space75), modifier = Modifier.fillMaxWidth()) {
+                            LoveButton(
+                                text = "Cancel",
+                                variant = LoveButtonVariant.Secondary,
+                                onClick = {
+                                    myName = profile.myName
+                                    partnerName = profile.partnerName
+                                    startDateIso = profile.relationshipStartIso
+                                    monthEndPolicy = profile.monthEndPolicy
+                                    isEditingProfile = false
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
+                            LoveButton(
+                                text = "Save profile",
+                                leadingIcon = LoveIcons.Check,
+                                onClick = {
+                                    isEditingProfile = false
+                                    persistInstantSettings("Profile & dates saved")
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
                 }
+
                 Spacer(modifier = Modifier.height(LoveSpacing.Space100))
                 Text(text = "Time format", style = LoveTheme.type.title4, color = colors.textPrimary)
                 Spacer(modifier = Modifier.height(LoveSpacing.Space50))
-                Text(
-                    text = "Applies across chat, calendar, pill reminders, widgets, and pickers.",
-                    style = LoveTheme.type.caption5,
-                    color = colors.textSecondary,
-                )
-                Spacer(modifier = Modifier.height(LoveSpacing.Space75))
                 LoveSegmentedControl(
                     options = listOf(
                         Triple(false, "12-hour (AM/PM)", LoveIcons.Clock),
@@ -485,8 +624,13 @@ fun SettingsScreen(
                 )
             }
 
-            // 2. Sounds, Call Ringtone, Notification Tone & Haptics Customization!
-            LoveCard(outerRadius = LoveRadius.R24, modifier = Modifier.fillMaxWidth()) {
+            // 2. Sounds, Call Ringtone, Notification Tone & Haptics Customization (Auto-saves immediately)
+            LoveCard(
+                outerRadius = LoveRadius.R24,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onGloballyPositioned { sectionY["audio"] = it.positionInParent().y.toInt() },
+            ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     LoveIcon(iconRes = LoveIcons.MusicNotes, contentDescription = null, tint = colors.textAccent, size = 20.dp)
                     Spacer(modifier = Modifier.width(LoveSpacing.Space75))
@@ -609,9 +753,29 @@ fun SettingsScreen(
                 )
             }
 
-            // 3. Phone Readiness & 5 TB Shared Google Family Drive
-            LoveCard(outerRadius = LoveRadius.R24, modifier = Modifier.fillMaxWidth()) {
-                Text(text = "Phone readiness & 5 TB Drive", style = LoveTheme.type.title2, color = colors.textPrimary)
+            // 3. Phone Readiness & Cloud Drive + Daily Auto-Backup
+            LoveCard(
+                outerRadius = LoveRadius.R24,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onGloballyPositioned { sectionY["cloud"] = it.positionInParent().y.toInt() },
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        LoveIcon(iconRes = LoveIcons.CloudCheck, contentDescription = null, tint = colors.textAccent, size = 20.dp)
+                        Spacer(modifier = Modifier.width(LoveSpacing.Space75))
+                        Text(text = "Cloud Drive & backup", style = LoveTheme.type.title2, color = colors.textPrimary)
+                    }
+                    LoveStatusPill(
+                        label = if (profile.driveConnected) "Connected" else "Not connected",
+                        iconRes = LoveIcons.CloudCheck,
+                        tone = if (profile.driveConnected) colors.success else colors.warning,
+                    )
+                }
                 Spacer(modifier = Modifier.height(LoveSpacing.Space100))
 
                 ReadinessActionRow(
@@ -664,18 +828,55 @@ fun SettingsScreen(
                     },
                 )
 
+                val totalMedia = vaultItems.count { it.albumName != LoveRepository.VIEW_ONCE_ALBUM_SENTINEL }
+                val backedUpMedia = vaultItems.count { it.albumName != LoveRepository.VIEW_ONCE_ALBUM_SENTINEL && !it.driveFileId.isNullOrBlank() }
+                val lastBackupStr = if (profile.lastCloudBackupEpochMs > 0L) {
+                    SimpleDateFormat("MMM d, h:mm a", Locale.getDefault()).format(Date(profile.lastCloudBackupEpochMs))
+                } else {
+                    "Not backed up yet"
+                }
                 Spacer(modifier = Modifier.height(LoveSpacing.Space100))
-                OutlinedTextField(
-                    value = partnerEmail,
-                    onValueChange = { partnerEmail = it },
-                    label = { Text("Partner Gmail (for 5 TB Family Drive)") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(LoveRadius.R16),
-                    modifier = Modifier.fillMaxWidth(),
+                Text(
+                    text = "Last full backup: $lastBackupStr · $backedUpMedia of $totalMedia media synced",
+                    style = LoveTheme.type.caption5,
+                    color = colors.textSecondary,
                 )
+
+                Spacer(modifier = Modifier.height(LoveSpacing.Space75))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(LoveSpacing.Space75),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    OutlinedTextField(
+                        value = partnerEmail,
+                        onValueChange = { partnerEmail = it },
+                        label = { Text("Partner Gmail (shared Cloud Drive)") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(LoveRadius.R16),
+                        modifier = Modifier.weight(1f),
+                    )
+                    LoveButton(
+                        text = "Save",
+                        variant = LoveButtonVariant.Secondary,
+                        onClick = {
+                            val clean = partnerEmail.trim()
+                            scope.launch {
+                                repository.prefs.updateProfile { it.copy(partnerGoogleEmail = clean) }
+                                if (profile.driveConnected && clean.isNotBlank()) {
+                                    val tok = GoogleDriveAuthHelper.tryGetSilentAccessToken(context)
+                                    if (!tok.isNullOrBlank()) {
+                                        repository.connectGoogleDriveVault(tok, clean)
+                                    }
+                                }
+                                repository.showTopToast("Partner Gmail saved")
+                            }
+                        },
+                    )
+                }
                 Spacer(modifier = Modifier.height(LoveSpacing.Space75))
                 LoveButton(
-                    text = if (profile.driveConnected) "5 TB Google Drive · Sync now" else "Connect 5 TB Google Drive",
+                    text = if (profile.driveConnected) "Sync to Cloud Drive" else "Connect Cloud Drive",
                     leadingIcon = LoveIcons.CloudCheck,
                     variant = if (profile.driveConnected) LoveButtonVariant.Secondary else LoveButtonVariant.Primary,
                     onClick = {
@@ -686,9 +887,9 @@ fun SettingsScreen(
                                         .onSuccess {
                                             val syncRes = repository.syncAllPendingVaultItemsToDrive(res.accessToken).getOrNull()
                                             val msg = when {
-                                                syncRes == null -> "5 TB Shared Google Drive synced!"
-                                                syncRes.second == 0 && syncRes.first > 0 -> "Backed up ${syncRes.first} remaining to 5 TB Drive!"
-                                                syncRes.second == 0 -> "All Vault items backed up on 5 TB Drive!"
+                                                syncRes == null -> "Cloud Drive synced!"
+                                                syncRes.second == 0 && syncRes.first > 0 -> "Backed up ${syncRes.first} remaining to Cloud Drive!"
+                                                syncRes.second == 0 -> "All Vault items backed up on Cloud Drive!"
                                                 else -> "Backed up ${syncRes.first} (${syncRes.second} pending)"
                                             }
                                             repository.showTopToast(msg)
@@ -705,6 +906,68 @@ fun SettingsScreen(
                         }
                     },
                     modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(modifier = Modifier.height(LoveSpacing.Space75))
+                Row(horizontalArrangement = Arrangement.spacedBy(LoveSpacing.Space75), modifier = Modifier.fillMaxWidth()) {
+                    LoveButton(
+                        text = if (isBackingUpNow) "Backing up..." else "Back up now",
+                        enabled = !isBackingUpNow && !isRestoringNow,
+                        variant = LoveButtonVariant.Secondary,
+                        onClick = {
+                            isBackingUpNow = true
+                            scope.launch {
+                                repository.createAndUploadCloudBackup(runPruneAfter = true)
+                                    .onSuccess { r ->
+                                        repository.showTopToast("Backup saved! (${r.prunedMediaBlobs} old blobs cleaned)")
+                                    }
+                                    .onFailure { repository.showTopToast(it.message ?: "Backup failed", isError = true) }
+                                isBackingUpNow = false
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                    LoveButton(
+                        text = if (isRestoringNow) "Restoring..." else "Restore",
+                        enabled = !isBackingUpNow && !isRestoringNow,
+                        variant = LoveButtonVariant.Secondary,
+                        onClick = {
+                            isRestoringNow = true
+                            scope.launch {
+                                repository.restoreFromCloudBackup()
+                                    .onSuccess { r ->
+                                        repository.showTopToast("Restored ${r.messagesRestored} chats, ${r.notesRestored} notes & ${r.vaultItemsRestored} media")
+                                    }
+                                    .onFailure { repository.showTopToast(it.message ?: "Restore failed", isError = true) }
+                                isRestoringNow = false
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Spacer(modifier = Modifier.height(LoveSpacing.Space75))
+                SettingsToggleRow(
+                    title = "Daily auto-backup & Firebase cleanup",
+                    subtitle = "Snapshots chats, notes, cycle, calendar & media daily, then prunes old relay cache.",
+                    checked = dailyAutoBackup,
+                    onCheckedChange = { enabled ->
+                        dailyAutoBackup = enabled
+                        scope.launch {
+                            repository.prefs.updateProfile { it.copy(dailyAutoBackupEnabled = enabled) }
+                            DailyBackupAndPruneWorker.schedule(context, enabled = enabled, wifiOnly = backupWifiOnly)
+                        }
+                    },
+                )
+                SettingsToggleRow(
+                    title = "Back up on Wi-Fi only",
+                    subtitle = "Wait for Wi-Fi before uploading daily full-device snapshots.",
+                    checked = backupWifiOnly,
+                    onCheckedChange = { wifiOnly ->
+                        backupWifiOnly = wifiOnly
+                        scope.launch {
+                            repository.prefs.updateProfile { it.copy(backupWifiOnly = wifiOnly) }
+                            DailyBackupAndPruneWorker.schedule(context, enabled = dailyAutoBackup, wifiOnly = wifiOnly)
+                        }
+                    },
                 )
             }
 
@@ -730,14 +993,22 @@ fun SettingsScreen(
                         LoveSelectChip(
                             label = preset.label,
                             selected = defaultPauseMin == preset.minutes,
-                            onClick = { defaultPauseMin = preset.minutes },
+                            onClick = {
+                                defaultPauseMin = preset.minutes
+                                persistInstantSettings("GPS pause default: ${preset.label}")
+                            },
                         )
                     }
                 }
             }
 
-            // 5. Privacy, Atmosphere & Fun Touches
-            LoveCard(outerRadius = LoveRadius.R24, modifier = Modifier.fillMaxWidth()) {
+            // 5. Privacy, Atmosphere & Fun Touches (Auto-saves immediately)
+            LoveCard(
+                outerRadius = LoveRadius.R24,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onGloballyPositioned { sectionY["privacy"] = it.positionInParent().y.toInt() },
+            ) {
                 Text(text = "Privacy & atmosphere", style = LoveTheme.type.title2, color = colors.textPrimary)
                 Spacer(modifier = Modifier.height(LoveSpacing.Space100))
                 SettingsToggleRow(
@@ -746,16 +1017,17 @@ fun SettingsScreen(
                     checked = showPet,
                     onCheckedChange = {
                         showPet = it
-                        scope.launch {
-                            repository.prefs.updateProfile { p -> p.copy(showPetCompanion = it) }
-                        }
+                        persistInstantSettings()
                     },
                 )
                 SettingsToggleRow(
                     title = "Show Shared Bloom on Us",
                     subtitle = "Gentle living plant on your home screen that grows with your daily moments.",
                     checked = showBloom,
-                    onCheckedChange = { showBloom = it },
+                    onCheckedChange = {
+                        showBloom = it
+                        persistInstantSettings()
+                    },
                 )
                 SettingsToggleRow(
                     title = "Lock our Private Vault",
@@ -764,6 +1036,7 @@ fun SettingsScreen(
                     onCheckedChange = { wantEnabled ->
                         if (wantEnabled) {
                             vaultBio = true
+                            persistInstantSettings()
                         } else {
                             BiometricAuthHelper.authenticate(
                                 context = context,
@@ -772,6 +1045,7 @@ fun SettingsScreen(
                             ) { outcome, _ ->
                                 if (outcome == BiometricOutcome.AUTHENTICATED || outcome == BiometricOutcome.NO_CREDENTIAL_ENROLLED) {
                                     vaultBio = false
+                                    persistInstantSettings()
                                 } else {
                                     vaultBio = true
                                     repository.showTopToast("Verification needed to disable lock", isError = true)
@@ -784,30 +1058,81 @@ fun SettingsScreen(
                     title = "Hide screenshots in Vault",
                     subtitle = "Prevent screenshots and app-switcher thumbnails inside Vault.",
                     checked = flagSecure,
-                    onCheckedChange = { flagSecure = it },
+                    onCheckedChange = {
+                        flagSecure = it
+                        persistInstantSettings()
+                    },
                 )
                 SettingsToggleRow(
                     title = "Discreet lockscreen previews",
                     subtitle = "Hide message & note previews on your lockscreen.",
                     checked = discreetNotifs,
-                    onCheckedChange = { discreetNotifs = it },
+                    onCheckedChange = {
+                        discreetNotifs = it
+                        persistInstantSettings()
+                    },
                 )
                 SettingsToggleRow(
                     title = "Quiet hours (${LoveTimeFormatter.quietHoursWindow(use24HourTime)})",
                     subtitle = "Soften non-urgent alerts overnight while keeping calls reachable.",
                     checked = quietHours,
-                    onCheckedChange = { quietHours = it },
+                    onCheckedChange = {
+                        quietHours = it
+                        persistInstantSettings()
+                    },
                 )
                 SettingsToggleRow(
                     title = "Subtle paper texture",
                     subtitle = "Soft tactile grain across app backgrounds.",
                     checked = paperGrain,
-                    onCheckedChange = { paperGrain = it },
+                    onCheckedChange = {
+                        paperGrain = it
+                        persistInstantSettings()
+                    },
                 )
             }
 
-            // Automatic In-App Updates Card ($0 self-hosted via Firebase RTDB + SHA-256 verification)
-            LoveCard(outerRadius = LoveRadius.R24, modifier = Modifier.fillMaxWidth()) {
+            // 6. Storage & Cache Manager
+            LoveCard(
+                outerRadius = LoveRadius.R24,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onGloballyPositioned { sectionY["storage"] = it.positionInParent().y.toInt() },
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    LoveIcon(iconRes = LoveIcons.Trash, contentDescription = null, tint = colors.textAccent, size = 20.dp)
+                    Spacer(modifier = Modifier.width(LoveSpacing.Space75))
+                    Text(text = "Storage & cache", style = LoveTheme.type.title2, color = colors.textPrimary)
+                }
+                Spacer(modifier = Modifier.height(LoveSpacing.Space75))
+                Text(
+                    text = "Encrypted Vault & chats: ${VaultStorageCalculator.formatBytes(storageUsage.first)} · Temp cache: ${VaultStorageCalculator.formatBytes(storageUsage.second)}",
+                    style = LoveTheme.type.caption4,
+                    color = colors.textSecondary,
+                )
+                Spacer(modifier = Modifier.height(LoveSpacing.Space100))
+                LoveButton(
+                    text = "Clear temp cache",
+                    leadingIcon = LoveIcons.Trash,
+                    variant = LoveButtonVariant.Secondary,
+                    onClick = {
+                        scope.launch {
+                            val freed = withContext(Dispatchers.IO) { repository.clearTempCache() }
+                            storageUsage = withContext(Dispatchers.IO) { repository.calculateLocalStorageUsage() }
+                            repository.showTopToast("Cleared ${VaultStorageCalculator.formatBytes(freed)} temp cache")
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            // 7. Automatic In-App Updates Card
+            LoveCard(
+                outerRadius = LoveRadius.R24,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onGloballyPositioned { sectionY["updates"] = it.positionInParent().y.toInt() },
+            ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -948,44 +1273,47 @@ fun SettingsScreen(
                 }
             }
 
-            LoveButton(
-                text = "Save settings",
-                leadingIcon = LoveIcons.Check,
-                onClick = {
-                    val safeDate = runCatching { LocalDate.parse(startDateIso).toString() }.getOrElse { profile.relationshipStartIso }
-                    scope.launch {
-                        repository.updateSettingsProfile(
-                            myName = myName,
-                            partnerName = partnerName,
-                            startDateIso = safeDate,
-                            monthEndPolicy = monthEndPolicy,
-                            defaultPauseMinutes = defaultPauseMin,
-                            vaultBiometricLock = vaultBio,
-                            flagSecureVault = flagSecure,
-                            quietHoursEnabled = quietHours,
-                            discreetLockscreenNotifs = discreetNotifs,
-                            paperGrainEnabled = paperGrain,
-                            soundEffectsEnabled = soundEffects,
-                            hapticsEnabled = hapticsEnabled,
-                            sfxPack = sfxPack,
-                            callRingtoneUri = callRingtoneUri,
-                            notificationSoundUri = notifSoundUri,
-                            showBloomCompanion = showBloom,
-                            use24HourTime = use24HourTime,
-                            showPetCompanion = showPet,
-                            screenTapEffectsEnabled = tapEffects,
-                            myBirthdayIso = myBirthdayIso,
-                            partnerBirthdayIso = partnerBirthdayIso,
-                        )
-                        repository.sfx.playCelebration()
-                        repository.showTopToast("Settings saved")
+                // 8. Account & Pairing Info Card (replaces old buried bottom Save button)
+                LoveCard(outerRadius = LoveRadius.R24, modifier = Modifier.fillMaxWidth()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        LoveIcon(iconRes = LoveIcons.ShieldCheck, contentDescription = null, tint = colors.textAccent, size = 20.dp)
+                        Spacer(modifier = Modifier.width(LoveSpacing.Space75))
+                        Text(text = "Account & pairing", style = LoveTheme.type.title2, color = colors.textPrimary)
                     }
-                },
-                modifier = Modifier.fillMaxWidth(),
-            )
+                    Spacer(modifier = Modifier.height(LoveSpacing.Space75))
+                    val signedInEmail = remember {
+                        runCatching { com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.email }.getOrNull().orEmpty()
+                    }
+                    if (signedInEmail.isNotBlank()) {
+                        Text(text = "Signed in: $signedInEmail", style = LoveTheme.type.caption4, color = colors.textSecondary)
+                    }
+                    Text(
+                        text = "Partner: ${profile.partnerName}${profile.partnerGoogleEmail.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()}",
+                        style = LoveTheme.type.caption4,
+                        color = colors.textSecondary,
+                    )
+                    Text(
+                        text = "Version: ${appUpdateManager.currentVersionName} (${appUpdateManager.currentVersionCode})",
+                        style = LoveTheme.type.caption5,
+                        color = colors.textTertiary,
+                    )
+                    if (profile.coupleId.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(LoveSpacing.Space100))
+                        LoveButton(
+                            text = "Copy pairing code",
+                            leadingIcon = LoveIcons.Copy,
+                            variant = LoveButtonVariant.Secondary,
+                            onClick = {
+                                clipboard.setText(AnnotatedString(profile.coupleId))
+                                repository.showTopToast("Pairing code copied")
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            }
         }
     }
-}
 
 @Composable
 private fun SettingsPickerRow(

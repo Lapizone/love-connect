@@ -85,6 +85,9 @@ data class CoupleProfilePrefs(
     val preciseTrackingEnabled: Boolean = false,
     val placesSeededOnce: Boolean = false,
     val suppressOvulationOnPills: Boolean = true,
+    val lastCloudBackupEpochMs: Long = 0L,
+    val dailyAutoBackupEnabled: Boolean = true,
+    val backupWifiOnly: Boolean = false,
 )
 
 class LovePreferencesRepository(
@@ -161,6 +164,9 @@ class LovePreferencesRepository(
         val PRECISE_TRACKING = booleanPreferencesKey("precise_tracking_enabled")
         val PLACES_SEEDED_ONCE = booleanPreferencesKey("places_seeded_once")
         val SUPPRESS_OVULATION_PILLS = booleanPreferencesKey("suppress_ovulation_on_pills")
+        val LAST_CLOUD_BACKUP_MS = longPreferencesKey("last_cloud_backup_epoch_ms")
+        val DAILY_AUTO_BACKUP = booleanPreferencesKey("daily_auto_backup_enabled")
+        val BACKUP_WIFI_ONLY = booleanPreferencesKey("backup_wifi_only")
     }
 
     val themeSpecFlow: Flow<CustomThemeSpec> = context.lovePrefsDataStore.data.map { prefs ->
@@ -251,6 +257,9 @@ class LovePreferencesRepository(
             preciseTrackingEnabled = prefs[Keys.PRECISE_TRACKING] ?: false,
             placesSeededOnce = prefs[Keys.PLACES_SEEDED_ONCE] ?: false,
             suppressOvulationOnPills = prefs[Keys.SUPPRESS_OVULATION_PILLS] ?: true,
+            lastCloudBackupEpochMs = prefs[Keys.LAST_CLOUD_BACKUP_MS] ?: 0L,
+            dailyAutoBackupEnabled = prefs[Keys.DAILY_AUTO_BACKUP] ?: true,
+            backupWifiOnly = prefs[Keys.BACKUP_WIFI_ONLY] ?: false,
         )
     }
 
@@ -334,6 +343,14 @@ class LovePreferencesRepository(
                 customReactionEmojisCsv = prefs[Keys.CUSTOM_REACTION_EMOJIS] ?: "",
                 pinnedMessageIdsCsv = prefs[Keys.PINNED_MESSAGE_IDS] ?: "",
                 legacyBirthdayEventsCleaned = prefs[Keys.LEGACY_BDAYS_CLEANED] ?: false,
+                dailyQuestionHistoryJson = prefs[Keys.DAILY_Q_HISTORY] ?: "",
+                dateWheelConfigJson = prefs[Keys.DATE_WHEEL_CONFIG] ?: "",
+                preciseTrackingEnabled = prefs[Keys.PRECISE_TRACKING] ?: false,
+                placesSeededOnce = prefs[Keys.PLACES_SEEDED_ONCE] ?: false,
+                suppressOvulationOnPills = prefs[Keys.SUPPRESS_OVULATION_PILLS] ?: true,
+                lastCloudBackupEpochMs = prefs[Keys.LAST_CLOUD_BACKUP_MS] ?: 0L,
+                dailyAutoBackupEnabled = prefs[Keys.DAILY_AUTO_BACKUP] ?: true,
+                backupWifiOnly = prefs[Keys.BACKUP_WIFI_ONLY] ?: false,
             )
             val updated = transform(current)
             prefs[Keys.MY_NAME] = updated.myName
@@ -401,6 +418,9 @@ class LovePreferencesRepository(
             prefs[Keys.PRECISE_TRACKING] = updated.preciseTrackingEnabled
             prefs[Keys.PLACES_SEEDED_ONCE] = updated.placesSeededOnce
             prefs[Keys.SUPPRESS_OVULATION_PILLS] = updated.suppressOvulationOnPills
+            prefs[Keys.LAST_CLOUD_BACKUP_MS] = updated.lastCloudBackupEpochMs
+            prefs[Keys.DAILY_AUTO_BACKUP] = updated.dailyAutoBackupEnabled
+            prefs[Keys.BACKUP_WIFI_ONLY] = updated.backupWifiOnly
         }
     }
 }

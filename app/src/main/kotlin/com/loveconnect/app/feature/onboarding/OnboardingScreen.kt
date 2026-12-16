@@ -174,7 +174,7 @@ fun OnboardingScreen(
             )
 
             Text(
-                text = "Sign in with Google to connect your 5 TB Family Drive vault, then scan your partner's QR code or enter their pairing code.",
+                text = "Sign in with Google to connect your Cloud Drive vault, then scan your partner's QR code or enter their pairing code.",
                 style = LoveTheme.type.body6,
                 color = colors.textSecondary,
             )

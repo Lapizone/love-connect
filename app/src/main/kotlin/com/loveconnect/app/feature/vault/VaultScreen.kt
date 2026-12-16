@@ -196,9 +196,9 @@ fun VaultScreen(
                         .onSuccess {
                             val res = repository.syncAllPendingVaultItemsToDrive(token).getOrNull()
                             val msg = when {
-                                res == null -> "5 TB Shared Google Drive connected!"
-                                res.second == 0 && res.first > 0 -> "Backed up ${res.first} item${if (res.first == 1) "" else "s"} to 5 TB Drive!"
-                                res.second == 0 -> "All Vault items are backed up on 5 TB Drive!"
+                                res == null -> "Cloud Drive connected!"
+                                res.second == 0 && res.first > 0 -> "Backed up ${res.first} item${if (res.first == 1) "" else "s"} to Cloud Drive!"
+                                res.second == 0 -> "All Vault items are backed up on Cloud Drive!"
                                 else -> "Backed up ${res.first} item${if (res.first == 1) "" else "s"} (${res.second} still pending)"
                             }
                             repository.showTopToast(msg)
@@ -223,9 +223,9 @@ fun VaultScreen(
                         .onSuccess {
                             val syncRes = repository.syncAllPendingVaultItemsToDrive(res.accessToken).getOrNull()
                             val msg = when {
-                                syncRes == null -> "5 TB Shared Google Drive connected!"
-                                syncRes.second == 0 && syncRes.first > 0 -> "Backed up ${syncRes.first} remaining to 5 TB Drive!"
-                                syncRes.second == 0 -> "All Vault items are backed up on 5 TB Drive!"
+                                syncRes == null -> "Cloud Drive connected!"
+                                syncRes.second == 0 && syncRes.first > 0 -> "Backed up ${syncRes.first} remaining to Cloud Drive!"
+                                syncRes.second == 0 -> "All Vault items are backed up on Cloud Drive!"
                                 else -> "Backed up ${syncRes.first} (${syncRes.second} still waiting on partner file)"
                             }
                             repository.showTopToast(msg)
@@ -376,7 +376,7 @@ fun VaultScreen(
                         Text(text = "Private gallery", style = LoveTheme.type.heading5, color = colors.textPrimary)
                     }
                     LoveStatusPill(
-                        label = if (profile.driveConnected) "5 TB Drive" else "Connect Drive",
+                        label = if (profile.driveConnected) "Cloud Drive" else "Connect Drive",
                         iconRes = LoveIcons.CloudCheck,
                         tone = if (profile.driveConnected) colors.success else colors.warning,
                         modifier = Modifier.clickable {
@@ -439,7 +439,7 @@ fun VaultScreen(
                     LoveEmptyState(
                         iconRes = LoveIcons.Images,
                         title = "Private from your phone gallery",
-                        description = "Photos and videos saved here stay private, hidden from your device gallery, and sync with your 5 TB Family Drive. Nothing appears in Photos unless you tap Download.",
+                        description = "Photos and videos saved here stay private, hidden from your device gallery, and sync with your Cloud Drive. Nothing appears in Photos unless you tap Download.",
                     )
                 } else {
                     LazyVerticalGrid(
@@ -585,10 +585,10 @@ private fun VaultStorageSummaryCard(
         ) {
             Text(
                 text = when {
-                    !driveConnected -> "Connect 5 TB Family Drive above to back up full videos & photos"
-                    syncingPending -> "Backing up remaining items to 5 TB Family Drive…"
-                    pendingCount == 0 && summary.totalItems > 0 -> "5 TB Family Drive: All ${summary.totalItems} backed up"
-                    else -> "5 TB Family Drive: ${summary.cloudBackedItems} of ${summary.totalItems} backed up"
+                    !driveConnected -> "Connect Cloud Drive above to back up full videos & photos"
+                    syncingPending -> "Backing up remaining items to Cloud Drive…"
+                    pendingCount == 0 && summary.totalItems > 0 -> "Cloud Drive: All ${summary.totalItems} backed up"
+                    else -> "Cloud Drive: ${summary.cloudBackedItems} of ${summary.totalItems} backed up"
                 },
                 style = LoveTheme.type.caption5,
                 color = if (driveConnected && pendingCount == 0) colors.success else if (driveConnected) colors.warning else colors.textTertiary,
@@ -720,7 +720,7 @@ private fun VaultMediaFullscreenViewer(
         val f = File(ready.localEncryptedPath)
         if (!f.exists() || f.length() == 0L) {
             viewerError = if (isVideo) {
-                "Connect 5 TB Google Drive to stream partner videos."
+                "Connect Cloud Drive to stream partner videos."
             } else {
                 "Photo is still syncing from cloud..."
             }

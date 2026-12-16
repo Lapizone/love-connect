@@ -1109,6 +1109,57 @@ class FirebaseCoupleSyncEngine(
     }
 
     /**
+     * Removes RTDB `media_blobs` entries whose vault item is already backed up to Cloud Drive
+     * (`backedUpVaultIds`) and older than [olderThanEpochMs], freeing shared RTDB storage quota.
+     */
+    suspend fun pruneSyncedMediaBlobs(
+        backedUpVaultIds: Set<String>,
+        olderThanEpochMs: Long,
+    ): Int {
+        if (!isFirebaseConfigured || backedUpVaultIds.isEmpty()) return 0
+        val material = keyStore.loadPairedMaterial() ?: return 0
+        return runCatching {
+            val snap = rtdbInstance().getReference("live/${material.coupleId}/media_blobs").get().await()
+            var removed = 0
+            for (child in snap.children) {
+                val id = child.key ?: continue
+                if (id !in backedUpVaultIds) continue
+                val createdAt = child.child("createdAt").getValue(Long::class.java) ?: 0L
+                if (createdAt in 1L until olderThanEpochMs) {
+                    runCatching {
+                        child.ref.removeValue().await()
+                        removed++
+                    }
+                }
+            }
+            removed
+        }.getOrDefault(0)
+    }
+
+    /**
+     * Prunes old Firestore message documents older than [olderThanEpochMs] (in batches of 200)
+     * ONLY called after a full encrypted Cloud Drive snapshot has succeeded.
+     */
+    suspend fun pruneOldSyncedMessages(olderThanEpochMs: Long): Int {
+        if (!isFirebaseConfigured) return 0
+        val material = keyStore.loadPairedMaterial() ?: return 0
+        return runCatching {
+            val db = FirebaseFirestore.getInstance()
+            val snap = db.collection("couples").document(material.coupleId)
+                .collection("messages")
+                .whereLessThan("createdAt", Timestamp(Date(olderThanEpochMs)))
+                .limit(200)
+                .get()
+                .await()
+            if (snap.isEmpty) return@runCatching 0
+            val batch = db.batch()
+            snap.documents.forEach { batch.delete(it.reference) }
+            batch.commit().await()
+            snap.size()
+        }.getOrDefault(0)
+    }
+
+    /**
      * Encrypts and uploads a compact binary blob (avatars, wallpapers, widget photos <= 1.8 MB)
      * into the couple's E2EE RTDB `media_blobs` node using a validated unique `blobId`.
      * Chunks the ASCII Base64 ciphertext envelope directly (no redundant outer Base64 wrap).

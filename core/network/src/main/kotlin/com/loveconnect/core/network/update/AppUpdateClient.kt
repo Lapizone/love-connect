@@ -166,7 +166,7 @@ class AppUpdateClient(
                 .header("User-Agent", "LoveConnect-Android")
                 .get()
             if (useDrive) {
-                require(!driveAccessToken.isNullOrBlank()) { "Connect 5 TB Google Drive in Settings to download Drive-hosted updates" }
+                require(!driveAccessToken.isNullOrBlank()) { "Connect Cloud Drive in Settings to download Drive-hosted updates" }
                 reqBuilder.header("Authorization", "Bearer $driveAccessToken")
             }
 

@@ -2638,8 +2638,268 @@ class LoveRepository @Inject constructor(
                 )
             }
             syncEngine.pushGameState("drive_folder", folderId)
+            maybeAutoRestoreFromCloudDrive(accessToken)
             folderId
         }
+    }
+
+    /**
+     * If this is a fresh device (0 messages, 0 notes, 0 calendar events locally),
+     * automatically restores 100% of the couple's encrypted Cloud Drive snapshot.
+     */
+    suspend fun maybeAutoRestoreFromCloudDrive(explicitDriveToken: String? = null) = withContext(Dispatchers.IO) {
+        runCatching {
+            val msgs = db.messageDao().observeAll().first()
+            val notes = db.notesTasksDao().observeNotes().first()
+            val events = db.calendarDao().observeAll().first()
+            if (msgs.isEmpty() && notes.isEmpty() && events.isEmpty()) {
+                restoreFromCloudBackup(explicitDriveToken).onSuccess { res ->
+                    if (res.messagesRestored + res.notesRestored + res.calendarRestored + res.vaultItemsRestored > 0) {
+                        showTopToast("Restored your full Love Connect history from Cloud Drive!")
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Full encrypted snapshot of all 11 Room tables + profile/theme/pet/streak/rituals uploaded to
+     * Cloud Drive (`loveconnect-backup-v1.lcbackup`), followed by safe Firebase RTDB/Firestore pruning
+     * ONLY after the Cloud Drive upload succeeds.
+     */
+    suspend fun createAndUploadCloudBackup(
+        explicitDriveToken: String? = null,
+        runPruneAfter: Boolean = true,
+    ): Result<CloudBackupResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val profile = prefs.profileFlow.first()
+            val token = explicitDriveToken ?: GoogleDriveAuthHelper.tryGetSilentAccessToken(context)
+            require(!token.isNullOrBlank()) { "Cloud Drive sign-in needed to back up." }
+
+            val material = keyStore.loadPairedMaterial()
+                ?: error("Pair with your partner before creating an encrypted backup.")
+
+            // 1. Backfill any pending Vault media first so all items have a driveFileId
+            val mediaRes = syncAllPendingVaultItemsToDrive(explicitDriveToken = token).getOrDefault(0 to 0)
+            val refreshedProfile = prefs.profileFlow.first()
+            val folderId = refreshedProfile.driveSharedFolderId.ifBlank {
+                blobStore.findOrCreateSharedVaultFolder(token).also { fid ->
+                    prefs.updateProfile { it.copy(driveSharedFolderId = fid, driveConnected = true) }
+                    if (refreshedProfile.partnerGoogleEmail.isNotBlank()) {
+                        runCatching { blobStore.shareFolderWithPartner(fid, refreshedProfile.partnerGoogleEmail, token) }
+                    }
+                    syncEngine.pushGameState("drive_folder", fid)
+                }
+            }
+
+            // 2. Snapshot all 11 Room tables + preferences
+            val now = System.currentTimeMillis()
+            val themeSpec = prefs.themeSpecFlow.first()
+            val snapshot = CloudBackupSnapshot(
+                version = 1,
+                createdAtEpochMs = now,
+                profile = ProfileBackupDto(
+                    myName = refreshedProfile.myName,
+                    partnerName = refreshedProfile.partnerName,
+                    relationshipStartIso = refreshedProfile.relationshipStartIso,
+                    monthEndPolicy = refreshedProfile.monthEndPolicy.name,
+                    myBirthdayIso = refreshedProfile.myBirthdayIso,
+                    partnerBirthdayIso = refreshedProfile.partnerBirthdayIso,
+                    customReactionEmojisCsv = refreshedProfile.customReactionEmojisCsv,
+                    pinnedMessageIdsCsv = refreshedProfile.pinnedMessageIdsCsv,
+                    bloomPoints = refreshedProfile.bloomPoints,
+                    chatStreakJson = refreshedProfile.chatStreakJson,
+                    couplePetJson = refreshedProfile.couplePetJson,
+                    dailyQuestionStreak = refreshedProfile.dailyQuestionStreak,
+                    dailyQuestionStateJson = refreshedProfile.dailyQuestionStateJson,
+                    dailyQuestionHistoryJson = refreshedProfile.dailyQuestionHistoryJson,
+                    loveCouponsJson = refreshedProfile.loveCouponsJson,
+                    dateWheelConfigJson = refreshedProfile.dateWheelConfigJson,
+                    savedGeofencesJson = refreshedProfile.savedGeofencesJson,
+                    suppressOvulationOnPills = refreshedProfile.suppressOvulationOnPills,
+                ),
+                themeJson = json.encodeToString(CustomThemeSpec.serializer(), themeSpec),
+                messages = db.messageDao().observeAll().first().map { MessageBackupDto.from(it) },
+                vaultItems = db.vaultDao().observeAll().first().map { VaultItemBackupDto.from(it) },
+                calendarEvents = db.calendarDao().observeAll().first().map { CalendarEventBackupDto.from(it) },
+                healthLogs = db.healthDao().observeAllLogs().first().map { HealthLogBackupDto.from(it) },
+                pillSchedule = db.healthDao().getPillScheduleOnce()?.let { PillScheduleBackupDto.from(it) },
+                pillIntakes = db.healthDao().getAllPillIntakesOnce().map { PillIntakeBackupDto.from(it) },
+                notes = db.notesTasksDao().observeNotes().first().map { NoteBackupDto.from(it) },
+                tasks = db.notesTasksDao().observeTasks().first().map { TaskBackupDto.from(it) },
+                places = db.placesDao().observeAll().first().map { PlaceMemoryBackupDto.from(it) },
+                savedQuotes = db.quotesAndPokesDao().observeQuotes().first().map { SavedQuoteBackupDto.from(it) },
+                pokeHistory = db.quotesAndPokesDao().observePokes().first().map { PokeHistoryBackupDto.from(it) },
+            )
+
+            // 3. AEAD-encrypt with couple key and upload/update rolling backup file in Cloud Drive
+            val plainJson = json.encodeToString(CloudBackupSnapshot.serializer(), snapshot)
+            val cipherEnvelope = CoupleCryptoEngine.encryptString(
+                plaintext = plainJson,
+                keyBytes = material.keyFor(CryptoDomain.VAULT_SHARED),
+                aadContext = "${material.coupleId}|FULL_BACKUP|v1",
+            )
+            val tempBackup = File(context.cacheDir, "lc_backup_upload_${UUID.randomUUID()}.lcbackup")
+            val backupFileId = try {
+                tempBackup.writeText(cipherEnvelope, Charsets.UTF_8)
+                blobStore.upsertEncryptedBackup(
+                    backupFile = tempBackup,
+                    oauthAccessToken = token,
+                    sharedFolderId = folderId,
+                )
+            } finally {
+                runCatching { tempBackup.delete() }
+            }
+
+            prefs.updateProfile { it.copy(lastCloudBackupEpochMs = now, driveConnected = true) }
+
+            // 4. ONLY after verified Cloud Drive backup succeeds: prune old delivered media blobs (>3d) & old Firestore messages (>30d)
+            var prunedBlobs = 0
+            var prunedMsgs = 0
+            if (runPruneAfter) {
+                val backedUpIds = snapshot.vaultItems
+                    .filter { !it.driveFileId.isNullOrBlank() }
+                    .map { it.id }
+                    .toSet()
+                prunedBlobs = syncEngine.pruneSyncedMediaBlobs(
+                    backedUpVaultIds = backedUpIds,
+                    olderThanEpochMs = now - 3L * 86_400_000L,
+                )
+                prunedMsgs = syncEngine.pruneOldSyncedMessages(
+                    olderThanEpochMs = now - 30L * 86_400_000L,
+                )
+            }
+
+            CloudBackupResult(
+                backupFileId = backupFileId,
+                mediaUploadedNow = mediaRes.first,
+                prunedMediaBlobs = prunedBlobs,
+                prunedOldMessages = prunedMsgs,
+                backedUpAtEpochMs = now,
+            )
+        }
+    }
+
+    /**
+     * Downloads, decrypts, and restores 100% of chats, vault index, calendar, cycle/pills, notes,
+     * tasks, places, quotes, pokes, profile, theme, Mochi pet, and streak from Cloud Drive.
+     */
+    suspend fun restoreFromCloudBackup(
+        explicitDriveToken: String? = null,
+    ): Result<CloudRestoreResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val profile = prefs.profileFlow.first()
+            val token = explicitDriveToken ?: GoogleDriveAuthHelper.tryGetSilentAccessToken(context)
+            require(!token.isNullOrBlank()) { "Cloud Drive sign-in needed to restore backup." }
+
+            val material = keyStore.loadPairedMaterial()
+                ?: error("Pair with your partner first so your encryption key can decrypt the backup.")
+            val folderId = profile.driveSharedFolderId.ifBlank {
+                blobStore.findOrCreateSharedVaultFolder(token)
+            }
+            val backupFileId = blobStore.findBackupFileId(token, folderId)
+                ?: error("No Cloud Drive backup found yet.")
+
+            val tempFile = File(context.cacheDir, "lc_backup_restore_${UUID.randomUUID()}.lcbackup")
+            val envelope = try {
+                blobStore.downloadEncryptedBlob(backupFileId, tempFile, token)
+                tempFile.readText(Charsets.UTF_8)
+            } finally {
+                runCatching { tempFile.delete() }
+            }
+
+            val plainJson = CoupleCryptoEngine.decryptString(
+                encodedEnvelope = envelope,
+                keyBytes = material.keyFor(CryptoDomain.VAULT_SHARED),
+                aadContext = "${material.coupleId}|FULL_BACKUP|v1",
+            )
+            val snap = json.decodeFromString(CloudBackupSnapshot.serializer(), plainJson)
+
+            // Restore all 11 Room tables
+            snap.messages.forEach { db.messageDao().upsert(it.toEntity()) }
+            snap.vaultItems.forEach { dto ->
+                val existing = db.vaultDao().getById(dto.id)
+                val entity = dto.toEntity()
+                // Preserve existing local file path if already downloaded on this device
+                db.vaultDao().upsert(
+                    if (existing != null && File(existing.localEncryptedPath).exists()) {
+                        entity.copy(localEncryptedPath = existing.localEncryptedPath)
+                    } else entity,
+                )
+            }
+            snap.calendarEvents.forEach { db.calendarDao().upsert(it.toEntity()) }
+            snap.healthLogs.forEach { db.healthDao().upsertLog(it.toEntity()) }
+            snap.pillSchedule?.let { db.healthDao().upsertPillSchedule(it.toEntity()) }
+            snap.pillIntakes.forEach { db.healthDao().upsertPillIntake(it.toEntity()) }
+            snap.notes.forEach { db.notesTasksDao().upsertNote(it.toEntity()) }
+            snap.tasks.forEach { db.notesTasksDao().upsertTask(it.toEntity()) }
+            snap.places.forEach { db.placesDao().upsert(it.toEntity()) }
+            snap.savedQuotes.forEach { db.quotesAndPokesDao().upsertQuote(it.toEntity()) }
+            snap.pokeHistory.forEach { db.quotesAndPokesDao().upsertPoke(it.toEntity()) }
+
+            if (snap.themeJson.isNotBlank()) {
+                runCatching {
+                    val themeSpec = json.decodeFromString(CustomThemeSpec.serializer(), snap.themeJson)
+                    prefs.saveTheme(themeSpec)
+                }
+            }
+            prefs.updateProfile { cur ->
+                cur.copy(
+                    myName = cur.myName.takeIf { it != "You" } ?: snap.profile.myName,
+                    partnerName = cur.partnerName.takeIf { it != "Partner" } ?: snap.profile.partnerName,
+                    relationshipStartIso = snap.profile.relationshipStartIso,
+                    monthEndPolicy = runCatching { MonthEndPolicy.valueOf(snap.profile.monthEndPolicy) }.getOrDefault(cur.monthEndPolicy),
+                    myBirthdayIso = snap.profile.myBirthdayIso.ifBlank { cur.myBirthdayIso },
+                    partnerBirthdayIso = snap.profile.partnerBirthdayIso.ifBlank { cur.partnerBirthdayIso },
+                    customReactionEmojisCsv = snap.profile.customReactionEmojisCsv.ifBlank { cur.customReactionEmojisCsv },
+                    pinnedMessageIdsCsv = snap.profile.pinnedMessageIdsCsv.ifBlank { cur.pinnedMessageIdsCsv },
+                    bloomPoints = maxOf(cur.bloomPoints, snap.profile.bloomPoints),
+                    chatStreakJson = snap.profile.chatStreakJson.ifBlank { cur.chatStreakJson },
+                    couplePetJson = snap.profile.couplePetJson.ifBlank { cur.couplePetJson },
+                    dailyQuestionStreak = maxOf(cur.dailyQuestionStreak, snap.profile.dailyQuestionStreak),
+                    dailyQuestionStateJson = snap.profile.dailyQuestionStateJson.ifBlank { cur.dailyQuestionStateJson },
+                    dailyQuestionHistoryJson = snap.profile.dailyQuestionHistoryJson.ifBlank { cur.dailyQuestionHistoryJson },
+                    loveCouponsJson = snap.profile.loveCouponsJson.ifBlank { cur.loveCouponsJson },
+                    dateWheelConfigJson = snap.profile.dateWheelConfigJson.ifBlank { cur.dateWheelConfigJson },
+                    savedGeofencesJson = snap.profile.savedGeofencesJson.ifBlank { cur.savedGeofencesJson },
+                    suppressOvulationOnPills = snap.profile.suppressOvulationOnPills,
+                    lastCloudBackupEpochMs = snap.createdAtEpochMs,
+                    driveSharedFolderId = folderId,
+                    driveConnected = true,
+                )
+            }
+
+            CloudRestoreResult(
+                messagesRestored = snap.messages.size,
+                vaultItemsRestored = snap.vaultItems.size,
+                calendarRestored = snap.calendarEvents.size,
+                notesRestored = snap.notes.size,
+                healthLogsRestored = snap.healthLogs.size,
+                placesRestored = snap.places.size,
+            )
+        }
+    }
+
+    /** Returns Pair(vaultBytesInFilesDir, tempCacheBytesInCacheDir). */
+    fun calculateLocalStorageUsage(): Pair<Long, Long> {
+        fun dirSize(dir: File?): Long {
+            if (dir == null || !dir.exists()) return 0L
+            return dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        }
+        return dirSize(context.filesDir) to dirSize(context.cacheDir)
+    }
+
+    /** Safely clears temporary files in cacheDir (excluding active update APKs) without touching Vault or DB. */
+    fun clearTempCache(): Long {
+        var freed = 0L
+        context.cacheDir?.listFiles()?.forEach { child ->
+            if (child.name == "updates") return@forEach
+            val bytes = child.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+            if (runCatching { child.deleteRecursively() }.getOrDefault(false)) {
+                freed += bytes
+            }
+        }
+        return freed
     }
 
     /**

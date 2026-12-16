@@ -1831,7 +1831,7 @@ private fun ChatEncryptedMediaLightbox(
         val f = File(downloaded.localEncryptedPath)
         if (!f.exists() || f.length() == 0L) {
             errorMsg = if (downloaded.mimeType.startsWith("video/")) {
-                "Connect 5 TB Google Drive in Settings to play large videos."
+                "Connect Cloud Drive in Settings to play large videos."
             } else {
                 "Media is still downloading. Tap again in a moment."
             }

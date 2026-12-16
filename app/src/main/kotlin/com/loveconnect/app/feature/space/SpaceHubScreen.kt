@@ -119,7 +119,7 @@ fun SpaceHubScreen(
                 icon = LoveIcons.Images,
                 tone = colors.textAccent,
                 title = "Private gallery & vault",
-                subtitle = "${vaultItems.size} saved memories · Hidden from phone gallery · 5 TB Drive",
+                subtitle = "${vaultItems.size} saved memories · Hidden from phone gallery · Cloud Drive",
                 onClick = { onNavigate("vault") },
             )
 
