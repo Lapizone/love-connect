@@ -95,6 +95,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
@@ -103,6 +104,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -579,246 +581,58 @@ fun ChatScreen(
     }
 
     LoveBackgroundCanvas(slot = SurfaceSlot.CHAT) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-                    .imePadding(),
-            ) {
-                // Sleek Rounded Floating Header Card (Tap partner profile for Vault, Pinned & Shared Links!)
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+        val density = LocalDensity.current
+        var topOverlayPx by remember { mutableIntStateOf(0) }
+        var bottomOverlayPx by remember { mutableIntStateOf(0) }
+        val topPadDp = with(density) { topOverlayPx.toDp() }.coerceAtLeast(88.dp)
+        val bottomPadDp = with(density) { bottomOverlayPx.toDp() }.coerceAtLeast(78.dp)
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .imePadding(),
+        ) {
+            // 1. Full-bleed Messages Stream (bubbles glide smoothly behind floating header & composer!)
+            if (messages.isEmpty()) {
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
+                        .fillMaxSize()
                         .padding(
-                            start = LoveSpacing.Space100,
-                            end = LoveSpacing.Space100,
-                            top = 4.dp,
-                            bottom = 2.dp,
-                        )
-                        .clip(RoundedCornerShape(LoveRadius.R24))
-                        .background(colors.surfacePrimary.copy(alpha = 0.94f))
-                        .border(1.dp, colors.borderPrimary, RoundedCornerShape(LoveRadius.R24))
-                        .padding(horizontal = LoveSpacing.Space100, vertical = if (isLandscape) LoveSpacing.Space50 else LoveSpacing.Space75),
+                            start = LoveSpacing.Space200,
+                            end = LoveSpacing.Space200,
+                            top = topPadDp,
+                            bottom = bottomPadDp,
+                        ),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                        SpringRoundIconBtn(
-                            iconRes = LoveIcons.ArrowLeft,
-                            contentDescription = "Back to Us",
-                            tint = colors.textPrimary,
-                            onClick = { tapFeedback(); onBack() },
-                        )
-                        Spacer(modifier = Modifier.width(LoveSpacing.Space75))
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(LoveRadius.R16))
-                                .clickable {
-                                    tapFeedback()
-                                    reactingMessageId = null
-                                    showPartnerInfoSheet = true
-                                }
-                                .padding(horizontal = 4.dp, vertical = 2.dp),
-                        ) {
-                            Box(modifier = Modifier.size(38.dp)) {
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .clip(CircleShape)
-                                        .background(colors.surfaceSecondary)
-                                        .border(
-                                            1.5.dp,
-                                            if (presenceSummary.first) colors.success else colors.actionPrimary,
-                                            CircleShape,
-                                        ),
-                                ) {
-                                    val bmp = partnerBmp
-                                    if (bmp != null) {
-                                        Image(bitmap = bmp, contentDescription = profile.partnerName, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                                    } else {
-                                        Text(text = profile.partnerName.take(1).uppercase(), style = LoveTheme.type.title4, color = colors.textAccent)
-                                    }
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.BottomEnd)
-                                        .size(11.dp)
-                                        .clip(CircleShape)
-                                        .background(if (presenceSummary.first) colors.success else colors.textTertiary)
-                                        .border(1.5.dp, colors.surfacePrimary, CircleShape),
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(LoveSpacing.Space75))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    Text(
-                                        text = profile.partnerName,
-                                        style = LoveTheme.type.title3,
-                                        color = colors.textPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false),
-                                    )
-                                    LoveIcon(
-                                        iconRes = LoveIcons.CaretRight,
-                                        contentDescription = "Partner info",
-                                        tint = colors.iconSubtle,
-                                        size = 13.dp,
-                                    )
-                                }
-                                val subtitle = buildString {
-                                    append(presenceSummary.second)
-                                    if (profile.partnerMood.isNotBlank()) {
-                                        append(" · ")
-                                        append(profile.partnerMood)
-                                    }
-                                }
-                                Text(
-                                    text = subtitle,
-                                    style = LoveTheme.type.caption5,
-                                    color = if (presenceSummary.first) colors.success else colors.textSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    }
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(LoveSpacing.Space50),
-                    ) {
-                        SpringRoundIconBtn(
-                            iconRes = LoveIcons.Phone,
-                            contentDescription = "Voice call",
-                            tint = colors.textPrimary,
-                            onClick = { tapFeedback(); repository.startCall(CallType.VOICE) },
-                        )
-                        SpringRoundIconBtn(
-                            iconRes = LoveIcons.Video,
-                            contentDescription = "Video call",
-                            tint = colors.textAccent,
-                            onClick = { tapFeedback(); repository.startCall(CallType.VIDEO) },
-                        )
-                    }
+                    LoveEmptyState(
+                        iconRes = LoveIcons.Chat,
+                        title = "Just the two of you",
+                        description = "Say hi, drop a meme GIF, or tap and hold any message to react.",
+                    )
                 }
-
-                // Meta Messenger / Instagram-style Live Ongoing Call Banner inside Chat
-                AnimatedVisibility(
-                    visible = callState.status != CallStatus.IDLE && callState.status != CallStatus.ENDED,
-                    enter = expandVertically(tween(180)) + fadeIn(tween(150)),
-                    exit = shrinkVertically(tween(150)) + fadeOut(tween(120)),
-                ) {
-                    val isVideoCall = callState.callType == CallType.VIDEO
-                    val isRingingIn = callState.status == CallStatus.RINGING_INCOMING
-                    val callLabel = when (callState.status) {
-                        CallStatus.RINGING_INCOMING -> if (isVideoCall) "Incoming video call" else "Incoming voice call"
-                        CallStatus.RINGING_OUTGOING -> if (isVideoCall) "Calling (video)..." else "Calling..."
-                        CallStatus.CONNECTING -> "Connecting call..."
-                        CallStatus.CONNECTED -> {
-                            val sec = if (callState.startedAtEpochMs > 0L) {
-                                ((System.currentTimeMillis() - callState.startedAtEpochMs) / 1000L).coerceAtLeast(0L)
-                            } else 0L
-                            val dur = "%02d:%02d".format(sec / 60L, sec % 60L)
-                            if (isVideoCall) "Ongoing video call · $dur" else "Ongoing voice call · $dur"
-                        }
-                        else -> ""
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+            } else {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    LazyColumn(
+                        state = listState,
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = LoveSpacing.Space100, vertical = 2.dp)
-                            .clip(RoundedCornerShape(LoveRadius.R16))
-                            .background(colors.success.copy(alpha = 0.18f))
-                            .border(1.dp, colors.success.copy(alpha = 0.55f), RoundedCornerShape(LoveRadius.R16))
-                            .clickable {
-                                tapFeedback()
-                                if (isRingingIn) repository.acceptIncomingCall() else repository.callManager.setMinimizedPip(false)
-                            }
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                            .fillMaxSize()
+                            .let { m ->
+                                if (reactingMessageId != null) {
+                                    m.clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                    ) { reactingMessageId = null }
+                                } else m
+                            },
+                        contentPadding = PaddingValues(
+                            start = 12.dp,
+                            end = 12.dp,
+                            top = topPadDp + 4.dp,
+                            bottom = bottomPadDp + 6.dp,
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(LoveSpacing.Space75, Alignment.Bottom),
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
-                            Box(
-                                modifier = Modifier
-                                    .size(9.dp)
-                                    .clip(CircleShape)
-                                    .background(colors.success),
-                            )
-                            LoveIcon(
-                                iconRes = if (isVideoCall) LoveIcons.Video else LoveIcons.Phone,
-                                contentDescription = null,
-                                tint = colors.success,
-                                size = 16.dp,
-                            )
-                            Text(
-                                text = callLabel,
-                                style = LoveTheme.type.caption3,
-                                color = colors.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(LoveRadius.Full))
-                                .background(colors.success)
-                                .padding(horizontal = 12.dp, vertical = 5.dp),
-                        ) {
-                            Text(
-                                text = if (isRingingIn) "Join" else "Return",
-                                style = LoveTheme.type.caption4,
-                                color = Color.Black,
-                            )
-                        }
-                    }
-                }
-
-                // Messages Stream
-                if (messages.isEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(LoveSpacing.Space200),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        LoveEmptyState(
-                            iconRes = LoveIcons.Chat,
-                            title = "Just the two of you",
-                            description = "Say hi, drop a meme GIF, or tap and hold any message to react.",
-                        )
-                    }
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth(),
-                    ) {
-                        LazyColumn(
-                            state = listState,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .let { m ->
-                                    if (reactingMessageId != null) {
-                                        m.clickable(
-                                            interactionSource = remember { MutableInteractionSource() },
-                                            indication = null,
-                                        ) { reactingMessageId = null }
-                                    } else m
-                                },
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                            verticalArrangement = Arrangement.spacedBy(LoveSpacing.Space75, Alignment.Bottom),
-                        ) {
                             items(timelineItems, key = { it.stableKey }) { entry ->
                                 when (entry) {
                                     is ChatTimelineItem.DayDivider -> {
@@ -1004,7 +818,7 @@ fun ChatScreen(
                             exit = scaleOut(targetScale = 0.7f, animationSpec = tween(120)) + fadeOut(tween(120)),
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
-                                .padding(end = LoveSpacing.Space200, bottom = LoveSpacing.Space100),
+                                .padding(end = LoveSpacing.Space200, bottom = bottomPadDp + 8.dp),
                         ) {
                             val hasNew = unreadWhileScrolledUp > 0
                             val jumpInteraction = remember { MutableInteractionSource() }
@@ -1062,6 +876,230 @@ fun ChatScreen(
                     }
                 }
 
+                // 2. Floating Top Overlay (Header + Ongoing Call Banner)
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .onSizeChanged { topOverlayPx = it.height }
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(colors.surfacePrimary.copy(alpha = 0.65f), Color.Transparent),
+                            ),
+                        )
+                        .statusBarsPadding(),
+                ) {
+                    // Sleek Rounded Floating Header Card (Tap partner profile for Vault, Pinned & Shared Links!)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(
+                                start = LoveSpacing.Space100,
+                                end = LoveSpacing.Space100,
+                                top = 4.dp,
+                                bottom = 2.dp,
+                            )
+                            .clip(RoundedCornerShape(LoveRadius.R24))
+                            .background(colors.surfacePrimary.copy(alpha = 0.94f))
+                            .border(1.dp, colors.borderPrimary, RoundedCornerShape(LoveRadius.R24))
+                            .padding(horizontal = LoveSpacing.Space100, vertical = if (isLandscape) LoveSpacing.Space50 else LoveSpacing.Space75),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            SpringRoundIconBtn(
+                                iconRes = LoveIcons.ArrowLeft,
+                                contentDescription = "Back to Us",
+                                tint = colors.textPrimary,
+                                onClick = { tapFeedback(); onBack() },
+                            )
+                            Spacer(modifier = Modifier.width(LoveSpacing.Space75))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(LoveRadius.R16))
+                                    .clickable {
+                                        tapFeedback()
+                                        reactingMessageId = null
+                                        showPartnerInfoSheet = true
+                                    }
+                                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                            ) {
+                                Box(modifier = Modifier.size(38.dp)) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .clip(CircleShape)
+                                            .background(colors.surfaceSecondary)
+                                            .border(
+                                                1.5.dp,
+                                                if (presenceSummary.first) colors.success else colors.actionPrimary,
+                                                CircleShape,
+                                            ),
+                                    ) {
+                                        val bmp = partnerBmp
+                                        if (bmp != null) {
+                                            Image(bitmap = bmp, contentDescription = profile.partnerName, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                                        } else {
+                                            Text(text = profile.partnerName.take(1).uppercase(), style = LoveTheme.type.title4, color = colors.textAccent)
+                                        }
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .size(11.dp)
+                                            .clip(CircleShape)
+                                            .background(if (presenceSummary.first) colors.success else colors.textTertiary)
+                                            .border(1.5.dp, colors.surfacePrimary, CircleShape),
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(LoveSpacing.Space75))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Text(
+                                            text = profile.partnerName,
+                                            style = LoveTheme.type.title3,
+                                            color = colors.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                        )
+                                        LoveIcon(
+                                            iconRes = LoveIcons.CaretRight,
+                                            contentDescription = "Partner info",
+                                            tint = colors.iconSubtle,
+                                            size = 13.dp,
+                                        )
+                                    }
+                                    val subtitle = buildString {
+                                        append(presenceSummary.second)
+                                        if (profile.partnerMood.isNotBlank()) {
+                                            append(" · ")
+                                            append(profile.partnerMood)
+                                        }
+                                    }
+                                    Text(
+                                        text = subtitle,
+                                        style = LoveTheme.type.caption5,
+                                        color = if (presenceSummary.first) colors.success else colors.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(LoveSpacing.Space50),
+                        ) {
+                            SpringRoundIconBtn(
+                                iconRes = LoveIcons.Phone,
+                                contentDescription = "Voice call",
+                                tint = colors.textPrimary,
+                                onClick = { tapFeedback(); repository.startCall(CallType.VOICE) },
+                            )
+                            SpringRoundIconBtn(
+                                iconRes = LoveIcons.Video,
+                                contentDescription = "Video call",
+                                tint = colors.textAccent,
+                                onClick = { tapFeedback(); repository.startCall(CallType.VIDEO) },
+                            )
+                        }
+                    }
+
+                    // Meta Messenger / Instagram-style Live Ongoing Call Banner inside Chat
+                    AnimatedVisibility(
+                        visible = callState.status != CallStatus.IDLE && callState.status != CallStatus.ENDED,
+                        enter = expandVertically(tween(180)) + fadeIn(tween(150)),
+                        exit = shrinkVertically(tween(150)) + fadeOut(tween(120)),
+                    ) {
+                        val isVideoCall = callState.callType == CallType.VIDEO
+                        val isRingingIn = callState.status == CallStatus.RINGING_INCOMING
+                        val callLabel = when (callState.status) {
+                            CallStatus.RINGING_INCOMING -> if (isVideoCall) "Incoming video call" else "Incoming voice call"
+                            CallStatus.RINGING_OUTGOING -> if (isVideoCall) "Calling (video)..." else "Calling..."
+                            CallStatus.CONNECTING -> "Connecting call..."
+                            CallStatus.CONNECTED -> {
+                                val sec = if (callState.startedAtEpochMs > 0L) {
+                                    ((System.currentTimeMillis() - callState.startedAtEpochMs) / 1000L).coerceAtLeast(0L)
+                                } else 0L
+                                val dur = "%02d:%02d".format(sec / 60L, sec % 60L)
+                                if (isVideoCall) "Ongoing video call · $dur" else "Ongoing voice call · $dur"
+                            }
+                            else -> ""
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = LoveSpacing.Space100, vertical = 2.dp)
+                                .clip(RoundedCornerShape(LoveRadius.R16))
+                                .background(colors.success.copy(alpha = 0.18f))
+                                .border(1.dp, colors.success.copy(alpha = 0.55f), RoundedCornerShape(LoveRadius.R16))
+                                .clickable {
+                                    tapFeedback()
+                                    if (isRingingIn) repository.acceptIncomingCall() else repository.callManager.setMinimizedPip(false)
+                                }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(9.dp)
+                                        .clip(CircleShape)
+                                        .background(colors.success),
+                                )
+                                LoveIcon(
+                                    iconRes = if (isVideoCall) LoveIcons.Video else LoveIcons.Phone,
+                                    contentDescription = null,
+                                    tint = colors.success,
+                                    size = 16.dp,
+                                )
+                                Text(
+                                    text = callLabel,
+                                    style = LoveTheme.type.caption3,
+                                    color = colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(LoveRadius.Full))
+                                    .background(colors.success)
+                                    .padding(horizontal = 12.dp, vertical = 5.dp),
+                            ) {
+                                Text(
+                                    text = if (isRingingIn) "Join" else "Return",
+                                    style = LoveTheme.type.caption4,
+                                    color = Color.Black,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 3. Floating Bottom Overlay (GIF Tray + Editing/Reply Banners + Composer)
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .onSizeChanged { bottomOverlayPx = it.height }
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Transparent, colors.surfacePrimary.copy(alpha = 0.72f)),
+                            ),
+                        )
+                        .navigationBarsPadding(),
+                ) {
                 // Real Meme & Reaction GIF Search Tray ($0 live memes, cat GIFs, reaction GIFs, & stickers!)
                 AnimatedVisibility(
                     visible = showGifTray,

@@ -4,15 +4,19 @@ import android.content.ClipData
 import android.content.Context
 import android.graphics.Color
 import android.net.Uri
+import android.os.Build
+import android.os.Bundle
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
+import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputConnectionWrapper
+import android.view.inputmethod.InputContentInfo
 import android.widget.EditText
-import androidx.core.view.ContentInfoCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.inputmethod.EditorInfoCompat
 import androidx.core.view.inputmethod.InputConnectionCompat
@@ -26,8 +30,9 @@ import java.io.InputStream
 private const val MAX_CHAT_KEYBOARD_MEDIA_BYTES = 12 * 1024 * 1024
 
 /**
- * Native AppCompatEditText wrapper that guarantees Gboard / Samsung / HiOS / SwiftKey
- * keyboard GIF & sticker pickers remain enabled and deliver animated GIF/WebP bytes cleanly.
+ * Native EditText wrapper that guarantees Facemoji Lite / Baidu Simeji, Gboard,
+ * Samsung Keyboard, and SwiftKey GIF & sticker pickers remain enabled and deliver
+ * animated GIF/WebP bytes cleanly.
  */
 class LoveChatEditText(context: Context) : EditText(context) {
 
@@ -38,6 +43,9 @@ class LoveChatEditText(context: Context) : EditText(context) {
     private var suppressWatcher = false
 
     init {
+        isFocusable = true
+        isFocusableInTouchMode = true
+        minHeight = (40 * resources.displayMetrics.density).toInt()
         background = null
         setPadding(0, 4, 0, 4)
         gravity = Gravity.CENTER_VERTICAL or Gravity.START
@@ -62,7 +70,7 @@ class LoveChatEditText(context: Context) : EditText(context) {
             },
         )
 
-        val mimeTypes = arrayOf("image/gif", "image/webp", "image/png", "image/jpeg", "image/*")
+        val mimeTypes = arrayOf("image/gif", "image/png", "image/webp", "image/jpeg", "image/*")
         ViewCompat.setOnReceiveContentListener(this, mimeTypes) { _, payload ->
             val clip: ClipData = payload.clip
             var handled = false
@@ -86,19 +94,56 @@ class LoveChatEditText(context: Context) : EditText(context) {
 
     override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
         val ic = super.onCreateInputConnection(outAttrs) ?: return null
-        val mimes = arrayOf("image/gif", "image/webp", "image/png", "image/jpeg", "image/*")
+        val mimes = arrayOf("image/gif", "image/png", "image/webp", "image/jpeg", "image/*")
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N_MR1) {
+            outAttrs.contentMimeTypes = mimes
+        }
         EditorInfoCompat.setContentMimeTypes(outAttrs, mimes)
-        val callback = InputConnectionCompat.OnCommitContentListener { inputContentInfo, flags, _ ->
+        if (outAttrs.extras == null) outAttrs.extras = Bundle()
+        outAttrs.extras.putStringArray(
+            "android.support.v13.view.inputmethod.EditorInfoCompat.CONTENT_MIME_TYPES",
+            mimes,
+        )
+        Log.d("LoveChatEditText", "onCreateInputConnection mimes=${outAttrs.contentMimeTypes?.joinToString()}")
+
+        val compatCallback = InputConnectionCompat.OnCommitContentListener { inputContentInfo, flags, _ ->
             if ((flags and InputConnectionCompat.INPUT_CONTENT_GRANT_READ_URI_PERMISSION) != 0) {
                 runCatching { inputContentInfo.requestPermission() }.onFailure { return@OnCommitContentListener false }
             }
             val uri = inputContentInfo.contentUri
-            deliverUriBytes(uri, inputContentInfo.description.let { if (it.mimeTypeCount > 0) it.getMimeType(0) else null }) {
+            val hintMime = if (inputContentInfo.description.mimeTypeCount > 0) {
+                inputContentInfo.description.getMimeType(0)
+            } else null
+            deliverUriBytes(uri, hintMime) {
                 runCatching { inputContentInfo.releasePermission() }
             }
             true
         }
-        return InputConnectionCompat.createWrapper(ic, outAttrs, callback)
+        @Suppress("DEPRECATION")
+        val compatIc = InputConnectionCompat.createWrapper(ic, outAttrs, compatCallback)
+
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N_MR1) return compatIc
+
+        return object : InputConnectionWrapper(compatIc, false) {
+            override fun commitContent(
+                inputContentInfo: InputContentInfo,
+                flags: Int,
+                opts: Bundle?,
+            ): Boolean {
+                if ((flags and InputConnection.INPUT_CONTENT_GRANT_READ_URI_PERMISSION) != 0) {
+                    runCatching { inputContentInfo.requestPermission() }.onFailure { return false }
+                }
+                val uri = inputContentInfo.contentUri
+                val hintMime = if (inputContentInfo.description.mimeTypeCount > 0) {
+                    inputContentInfo.description.getMimeType(0)
+                } else null
+                deliverUriBytes(uri, hintMime) {
+                    runCatching { inputContentInfo.releasePermission() }
+                }
+                return true
+            }
+        }
     }
 
     private fun deliverUriBytes(uri: Uri, hintMime: String? = null, onFinally: (() -> Unit)? = null) {
