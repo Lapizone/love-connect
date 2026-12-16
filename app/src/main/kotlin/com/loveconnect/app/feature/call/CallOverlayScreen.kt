@@ -4,10 +4,13 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.BitmapFactory
-import android.graphics.SurfaceTexture
+import android.graphics.Outline
+import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
-import android.view.TextureView
+import android.util.Log
+import android.view.View
+import android.view.ViewOutlineProvider
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
@@ -48,6 +51,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -63,12 +67,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -94,13 +100,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.webrtc.EglBase
-import org.webrtc.EglRenderer
-import org.webrtc.GlRectDrawer
-import org.webrtc.VideoFrame
+import org.webrtc.RendererCommon
+import org.webrtc.SurfaceViewRenderer
 import org.webrtc.VideoSink
 import java.io.File
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 
@@ -314,16 +317,19 @@ private fun SystemCallPipSurface(
             )
         }
 
-        // Live remote video TextureView on top when video call
+        // Live remote video SurfaceViewRenderer on top when video call
         if (state.callType == CallType.VIDEO) {
-            WebRtcTextureVideoView(
-                rendererName = "sys_pip_remote",
-                eglContext = repository.callManager.sharedEglContext(),
-                mirror = false,
-                onAttach = { repository.callManager.attachRemoteRenderer(it) },
-                onDetach = { sink, onDone -> repository.callManager.detachRemoteRenderer(sink, onDone) },
-                modifier = Modifier.fillMaxSize(),
-            )
+            key(state.callId, "sys_pip_remote") {
+                WebRtcSurfaceVideoView(
+                    rendererName = "sys_pip_remote",
+                    eglContext = repository.callManager.sharedEglContext(),
+                    mirror = false,
+                    zOrderMediaOverlay = false,
+                    onAttach = { repository.callManager.attachRemoteRenderer(it) },
+                    onDetach = { sink, onDone -> repository.callManager.detachRemoteRenderer(sink, onDone) },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
             // Subtle bottom name + timer scrim inside System PiP
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -402,17 +408,20 @@ private fun FullScreenCallSurface(
             .fillMaxSize()
             .background(Color(0xFF0E0D0E)),
     ) {
-        // Remote WebRTC Video Renderer (TextureView -> clean HWUI scaling + smooth System/In-App PiP handoff)
+        // Remote WebRTC Video Renderer (official SurfaceViewRenderer)
         if (state.callType == CallType.VIDEO && state.status == CallStatus.CONNECTED) {
-            WebRtcTextureVideoView(
-                rendererName = "full_remote",
-                eglContext = repository.callManager.sharedEglContext(),
-                mirror = false,
-                onAttach = { repository.callManager.attachRemoteRenderer(it) },
-                onDetach = { sink, onDone -> repository.callManager.detachRemoteRenderer(sink, onDone) },
-                onFirstFrameRendered = { hasRemoteVideoFrame = true },
-                modifier = Modifier.fillMaxSize(),
-            )
+            key(state.callId, "full_remote") {
+                WebRtcSurfaceVideoView(
+                    rendererName = "full_remote",
+                    eglContext = repository.callManager.sharedEglContext(),
+                    mirror = false,
+                    zOrderMediaOverlay = false,
+                    onAttach = { repository.callManager.attachRemoteRenderer(it) },
+                    onDetach = { sink, onDone -> repository.callManager.detachRemoteRenderer(sink, onDone) },
+                    onFirstFrameRendered = { hasRemoteVideoFrame = true },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
         }
 
         // Top Bar: Call Type pill + In-App PiP + Android System Pop-Out + Sleep Call
@@ -538,22 +547,19 @@ private fun FullScreenCallSurface(
                     .background(Color(0xFF1D1A1C))
                     .border(2.dp, colors.borderAction, previewShape),
             ) {
-                WebRtcTextureVideoView(
-                    rendererName = "full_local",
-                    eglContext = repository.callManager.sharedEglContext(),
-                    mirror = state.isFrontCamera,
-                    onAttach = { repository.callManager.attachLocalRenderer(it) },
-                    onDetach = { sink, onDone -> repository.callManager.detachLocalRenderer(sink, onDone) },
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clip(previewShape),
-                )
-                // Crisp inner frame highlight so rounded border always reads cleanly over bright lighting
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .border(2.dp, colors.borderAction, previewShape),
-                )
+                key(state.callId, "full_local") {
+                    WebRtcSurfaceVideoView(
+                        rendererName = "full_local",
+                        eglContext = repository.callManager.sharedEglContext(),
+                        mirror = state.isFrontCamera,
+                        zOrderMediaOverlay = true,
+                        cornerRadius = LoveRadius.R16,
+                        borderColorArgb = colors.borderAction.toArgb(),
+                        onAttach = { repository.callManager.attachLocalRenderer(it) },
+                        onDetach = { sink, onDone -> repository.callManager.detachLocalRenderer(sink, onDone) },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
             }
         }
 
@@ -792,18 +798,21 @@ private fun FloatingInAppCallPip(
                     )
                 }
 
-                // Live Remote WebRTC TextureView inside the rounded In-App PiP card
+                // Live Remote WebRTC SurfaceViewRenderer inside the rounded In-App PiP card
                 if (state.status == CallStatus.CONNECTED) {
-                    WebRtcTextureVideoView(
-                        rendererName = "inapp_pip_remote",
-                        eglContext = repository.callManager.sharedEglContext(),
-                        mirror = false,
-                        onAttach = { repository.callManager.attachRemoteRenderer(it) },
-                        onDetach = { sink, onDone -> repository.callManager.detachRemoteRenderer(sink, onDone) },
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clip(shape),
-                    )
+                    key(state.callId, "inapp_pip_remote") {
+                        WebRtcSurfaceVideoView(
+                            rendererName = "inapp_pip_remote",
+                            eglContext = repository.callManager.sharedEglContext(),
+                            mirror = false,
+                            zOrderMediaOverlay = true,
+                            cornerRadius = LoveRadius.R16,
+                            borderColorArgb = colors.actionPrimary.toArgb(),
+                            onAttach = { repository.callManager.attachRemoteRenderer(it) },
+                            onDetach = { sink, onDone -> repository.callManager.detachRemoteRenderer(sink, onDone) },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
                 }
 
                 // Top status strip
@@ -1215,55 +1224,41 @@ private fun CallEndedSummaryScreen(
 }
 
 /**
- * Hardware-accelerated TextureView backed by WebRTC's EglRenderer.
- * Unlike SurfaceViewRenderer (which uses a separate SurfaceFlinger overlay plane that ignores
- * rounded outline clipping and goes black during PiP transitions), TextureView renders directly
- * into HWUI so rounded corners, draggable In-App PiP, and Android System PiP composite cleanly.
+ * Official WebRTC SurfaceViewRenderer with identity-checked attach/detach so PiP transitions
+ * never clear a newly mounted renderer, plus rounded outline clipping and border foreground.
  */
 @Composable
-private fun WebRtcTextureVideoView(
+private fun WebRtcSurfaceVideoView(
     rendererName: String,
     eglContext: EglBase.Context,
     mirror: Boolean,
+    zOrderMediaOverlay: Boolean = false,
+    cornerRadius: Dp = 0.dp,
+    borderColorArgb: Int = 0,
     onAttach: (VideoSink) -> Unit,
     onDetach: (VideoSink, () -> Unit) -> Unit,
     onFirstFrameRendered: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    val initialized = remember(rendererName, eglContext) { AtomicBoolean(false) }
-    val released = remember(rendererName, eglContext) { AtomicBoolean(false) }
-    val firstFrameSeen = remember(rendererName, eglContext) { AtomicBoolean(false) }
-    val latestOnFirstFrame by rememberUpdatedState(onFirstFrameRendered)
+    val density = LocalDensity.current
+    val radiusPx = with(density) { cornerRadius.toPx() }
+    val strokePx = with(density) { 2.dp.toPx().toInt().coerceAtLeast(1) }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
-    val eglRenderer = remember(rendererName, eglContext) { EglRenderer(rendererName) }
-    val frameSink = remember(eglRenderer) {
-        VideoSink { frame: VideoFrame ->
-            if (firstFrameSeen.compareAndSet(false, true)) {
-                mainHandler.post { latestOnFirstFrame() }
-            }
-            eglRenderer.onFrame(frame)
-        }
-    }
-    var pendingSurface by remember(rendererName, eglContext) { mutableStateOf<Triple<SurfaceTexture, Int, Int>?>(null) }
+    val latestOnFirstFrame by rememberUpdatedState(onFirstFrameRendered)
+    val released = remember(rendererName) { AtomicBoolean(false) }
+    var rendererRef by remember(rendererName) { mutableStateOf<SurfaceViewRenderer?>(null) }
 
-    DisposableEffect(eglRenderer) {
-        if (initialized.compareAndSet(false, true) && !released.get()) {
-            runCatching {
-                eglRenderer.init(eglContext, EglBase.CONFIG_PLAIN, GlRectDrawer())
-                eglRenderer.setMirror(mirror)
-                pendingSurface?.let { (st, w, h) ->
-                    eglRenderer.createEglSurface(st)
-                    if (w > 0 && h > 0) eglRenderer.setLayoutAspectRatio(w.toFloat() / h.toFloat())
-                }
-            }
-            onAttach(frameSink)
-        }
+    DisposableEffect(rendererName) {
         onDispose {
-            pendingSurface = null
             if (released.compareAndSet(false, true)) {
-                onDetach(frameSink) {
-                    if (initialized.get()) {
-                        runCatching { eglRenderer.release() }
+                val r = rendererRef
+                rendererRef = null
+                if (r != null) {
+                    onDetach(r) {
+                        mainHandler.post {
+                            Log.d("CallVideo", "[$rendererName] release")
+                            runCatching { r.release() }
+                        }
                     }
                 }
             }
@@ -1272,68 +1267,46 @@ private fun WebRtcTextureVideoView(
 
     AndroidView(
         factory = { ctx ->
-            TextureView(ctx).apply {
-                isOpaque = true
-                surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                    override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
-                        if (released.get()) return
-                        pendingSurface = Triple(surface, width, height)
-                        if (initialized.get()) {
-                            runCatching {
-                                eglRenderer.createEglSurface(surface)
-                                if (width > 0 && height > 0) {
-                                    eglRenderer.setLayoutAspectRatio(width.toFloat() / height.toFloat())
-                                }
-                            }
+            SurfaceViewRenderer(ctx).apply {
+                init(
+                    eglContext,
+                    object : RendererCommon.RendererEvents {
+                        override fun onFirstFrameRendered() {
+                            Log.d("CallVideo", "[$rendererName] onFirstFrameRendered")
+                            mainHandler.post { latestOnFirstFrame() }
+                        }
+
+                        override fun onFrameResolutionChanged(w: Int, h: Int, rot: Int) {
+                            Log.d("CallVideo", "[$rendererName] res=${w}x${h} rot=$rot")
+                        }
+                    },
+                )
+                setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
+                setMirror(mirror)
+                setZOrderMediaOverlay(zOrderMediaOverlay)
+                setEnableHardwareScaler(true)
+                if (radiusPx > 0f) {
+                    outlineProvider = object : ViewOutlineProvider() {
+                        override fun getOutline(view: View, outline: Outline) {
+                            outline.setRoundRect(0, 0, view.width, view.height, radiusPx)
                         }
                     }
-
-                    override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
-                        if (released.get()) return
-                        pendingSurface = Triple(surface, width, height)
-                        if (initialized.get() && width > 0 && height > 0) {
-                            runCatching { eglRenderer.setLayoutAspectRatio(width.toFloat() / height.toFloat()) }
-                        }
-                    }
-
-                    override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
-                        pendingSurface = null
-                        if (initialized.get() && !released.get()) {
-                            val latch = CountDownLatch(1)
-                            runCatching {
-                                eglRenderer.releaseEglSurface { latch.countDown() }
-                                latch.await(300L, TimeUnit.MILLISECONDS)
-                            }
-                        }
-                        return true
-                    }
-
-                    override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
-                }
-                if (!released.get() && isAvailable && surfaceTexture != null) {
-                    val st = surfaceTexture!!
-                    pendingSurface = Triple(st, width, height)
-                    if (initialized.get()) {
-                        runCatching {
-                            eglRenderer.createEglSurface(st)
-                            if (width > 0 && height > 0) {
-                                eglRenderer.setLayoutAspectRatio(width.toFloat() / height.toFloat())
-                            }
+                    clipToOutline = true
+                    if (borderColorArgb != 0) {
+                        foreground = GradientDrawable().apply {
+                            shape = GradientDrawable.RECTANGLE
+                            this.cornerRadius = radiusPx
+                            setColor(android.graphics.Color.TRANSPARENT)
+                            setStroke(strokePx, borderColorArgb)
                         }
                     }
                 }
+                rendererRef = this
+                Log.d("CallVideo", "[$rendererName] init+attach")
+                onAttach(this)
             }
         },
-        update = { view ->
-            if (initialized.get() && !released.get()) {
-                runCatching {
-                    eglRenderer.setMirror(mirror)
-                    if (view.width > 0 && view.height > 0) {
-                        eglRenderer.setLayoutAspectRatio(view.width.toFloat() / view.height.toFloat())
-                    }
-                }
-            }
-        },
+        update = { view -> view.setMirror(mirror) },
         modifier = modifier,
     )
 }

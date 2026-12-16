@@ -50,8 +50,6 @@ import org.webrtc.RtpReceiver
 import org.webrtc.RtpTransceiver
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
-import org.webrtc.SoftwareVideoDecoderFactory
-import org.webrtc.SoftwareVideoEncoderFactory
 import org.webrtc.SurfaceTextureHelper
 import org.webrtc.VideoSink
 import org.webrtc.VideoSource
@@ -88,6 +86,7 @@ class WebRtcCallManager(
 
     private val eglLock = Any()
     private var eglBase: EglBase? = null
+    private var cachedEglContext: EglBase.Context? = null
     private var factory: PeerConnectionFactory? = null
 
     // All mutable fields below are exclusively accessed on rtcDispatcher
@@ -116,7 +115,8 @@ class WebRtcCallManager(
     fun sharedEglContext(): EglBase.Context {
         synchronized(eglLock) {
             if (eglBase == null) eglBase = EglBase.create()
-            return eglBase!!.eglBaseContext
+            if (cachedEglContext == null) cachedEglContext = eglBase!!.eglBaseContext
+            return cachedEglContext!!
         }
     }
 
@@ -126,10 +126,10 @@ class WebRtcCallManager(
             .setEnableInternalTracer(false)
             .createInitializationOptions()
         PeerConnectionFactory.initialize(initOpts)
-        sharedEglContext()
+        val eglCtx = sharedEglContext()
         return PeerConnectionFactory.builder()
-            .setVideoEncoderFactory(SoftwareVideoEncoderFactory())
-            .setVideoDecoderFactory(SoftwareVideoDecoderFactory())
+            .setVideoEncoderFactory(DefaultVideoEncoderFactory(eglCtx, true, true))
+            .setVideoDecoderFactory(DefaultVideoDecoderFactory(eglCtx))
             .createPeerConnectionFactory()
             .also { factory = it }
     }
