@@ -495,6 +495,7 @@ fun <T> LoveSegmentedControl(
     selected: T,
     onSelect: (T) -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     val colors = LoveTheme.colors
     val tapFeedback = LocalLoveTapFeedback.current
@@ -504,6 +505,7 @@ fun <T> LoveSegmentedControl(
         horizontalArrangement = Arrangement.spacedBy(LoveSpacing.Space50),
         modifier = modifier
             .fillMaxWidth()
+            .graphicsLayer { alpha = if (enabled) 1f else 0.72f }
             .clip(outerShape)
             .background(colors.surfaceSecondary)
             .border(1.dp, colors.borderPrimary, outerShape)
@@ -546,6 +548,7 @@ fun <T> LoveSegmentedControl(
                     .clip(innerShape)
                     .background(bg)
                     .clickable(
+                        enabled = enabled,
                         interactionSource = interaction,
                         indication = ripple(bounded = true, color = fg),
                         onClick = {
@@ -583,6 +586,7 @@ fun LoveSelectChip(
     modifier: Modifier = Modifier,
     @DrawableRes iconRes: Int? = null,
     tone: Color = LoveTheme.colors.textAccent,
+    enabled: Boolean = true,
 ) {
     val colors = LoveTheme.colors
     val tapFeedback = LocalLoveTapFeedback.current
@@ -620,11 +624,13 @@ fun LoveSelectChip(
             .graphicsLayer {
                 scaleX = chipScale
                 scaleY = chipScale
+                alpha = if (enabled) 1f else 0.72f
             }
             .clip(shape)
             .background(chipBg)
             .border(if (selected) 1.5.dp else 1.dp, chipBorder, shape)
             .clickable(
+                enabled = enabled,
                 interactionSource = interaction,
                 indication = ripple(bounded = true, color = tone),
                 onClick = {

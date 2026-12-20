@@ -1,6 +1,8 @@
 package com.loveconnect.app.feature.home
 
 import android.annotation.SuppressLint
+import android.view.View
+import android.view.ViewGroup
 import android.webkit.WebSettings
 import android.webkit.WebView
 import androidx.compose.foundation.background
@@ -29,6 +31,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -44,7 +47,7 @@ import com.loveconnect.core.designsystem.tokens.LoveSpacing
 import kotlinx.coroutines.launch
 
 /**
- * 10-Stage Living Garden Card supporting all 6 bundled Vector (CSS-animated SVG) themes
+ * 10-Stage Living Garden Card supporting all 6 bundled Vector (CSS-animated inline SVG) themes
  * and all 6 on-demand Anime (20-frame Animated WebP) themes with morning/noon/afternoon/night lighting.
  * Grows strictly from real couple moments (chats, widgets, Mochi care, heartbeats).
  */
@@ -58,6 +61,7 @@ internal fun RadiantGardenCard(
     modifier: Modifier = Modifier,
 ) {
     val colors = LoveTheme.colors
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val themeSpec = remember(gardenThemeId) { GardenAssetRepository.themeById(gardenThemeId) }
     val stage = remember(points, themeSpec.id) { GardenAssetRepository.stageInfo(points, themeSpec.id) }
@@ -73,8 +77,27 @@ internal fun RadiantGardenCard(
             gardenAssets.animeWebpFile(themeSpec.id, stage.level, timeOfDay)
         } else null
     }
-    val vectorUri = remember(themeSpec.id, stage.level, timeOfDay) {
-        "file:///android_asset/garden/svg/${themeSpec.id}/level_${stage.level.toString().padStart(2, '0')}_${timeOfDay}.svg"
+    val assetRelPath = remember(themeSpec.id, stage.level, timeOfDay) {
+        "garden/svg/${themeSpec.id}/level_${stage.level.toString().padStart(2, '0')}_${timeOfDay}.svg"
+    }
+    // Inline the SVG directly into HTML with https://localhost/ baseUrl so Chromium never blocks file:// assets!
+    val inlineSvgHtml = remember(assetRelPath) {
+        val rawSvg = runCatching {
+            context.assets.open(assetRelPath).bufferedReader(Charsets.UTF_8).use { it.readText() }
+        }.getOrDefault("")
+        if (rawSvg.isBlank()) {
+            ""
+        } else {
+            val stripped = rawSvg.replace(Regex("<\\?xml[^>]*\\?>"), "").trim()
+            val normalizedSvg = if (stripped.contains("preserveAspectRatio=")) {
+                stripped
+            } else {
+                stripped.replaceFirst("<svg ", "<svg preserveAspectRatio=\"xMidYMid slice\" ")
+            }
+            "<!DOCTYPE html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>" +
+                "<style>html,body{margin:0;padding:0;width:100vw;height:100vh;overflow:hidden;background:transparent;}" +
+                "svg{width:100vw;height:100vh;display:block;}</style></head><body>$normalizedSvg</body></html>"
+        }
     }
 
     LoveCard(
@@ -113,12 +136,12 @@ internal fun RadiantGardenCard(
 
         Spacer(modifier = Modifier.height(LoveSpacing.Space100))
 
-        // Animated Garden Stage Viewport (Vector CSS-SVG or Anime WebP)
+        // Animated Garden Stage Viewport (Inline CSS-SVG or Anime WebP)
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(158.dp)
+                .height(166.dp)
                 .clip(RoundedCornerShape(LoveRadius.R16))
                 .background(Color(0xFF1A161A))
                 .border(1.dp, colors.borderSubtle, RoundedCornerShape(LoveRadius.R16)),
@@ -130,43 +153,43 @@ internal fun RadiantGardenCard(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
                 )
-            } else {
+            } else if (inlineSvgHtml.isNotBlank()) {
                 AndroidView(
                     factory = { ctx ->
                         WebView(ctx).apply {
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                            )
                             setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                            setLayerType(View.LAYER_TYPE_HARDWARE, null)
                             isVerticalScrollBarEnabled = false
                             isHorizontalScrollBarEnabled = false
                             isClickable = false
                             isFocusable = false
                             setOnTouchListener { _, _ -> false }
                             settings.javaScriptEnabled = false
-                            settings.allowFileAccess = true
+                            settings.domStorageEnabled = false
                             settings.loadWithOverviewMode = true
                             settings.useWideViewPort = true
                             settings.cacheMode = WebSettings.LOAD_NO_CACHE
-                            loadDataWithBaseURL(
-                                "file:///android_asset/garden/svg/${themeSpec.id}/",
-                                "<html><head><meta name='viewport' content='width=device-width,initial-scale=1'><style>html,body{margin:0;padding:0;overflow:hidden;background:transparent;width:100%;height:100%;}img{width:100%;height:100%;object-fit:cover;display:block;}</style></head><body><img src='$vectorUri'/></body></html>",
-                                "text/html",
-                                "UTF-8",
-                                null,
-                            )
+                            tag = assetRelPath
+                            loadDataWithBaseURL("https://localhost/", inlineSvgHtml, "text/html", "UTF-8", null)
                         }
                     },
                     update = { wv ->
-                        if (wv.tag != vectorUri) {
-                            wv.tag = vectorUri
-                            wv.loadDataWithBaseURL(
-                                "file:///android_asset/garden/svg/${themeSpec.id}/",
-                                "<html><head><meta name='viewport' content='width=device-width,initial-scale=1'><style>html,body{margin:0;padding:0;overflow:hidden;background:transparent;width:100%;height:100%;}img{width:100%;height:100%;object-fit:cover;display:block;}</style></head><body><img src='$vectorUri'/></body></html>",
-                                "text/html",
-                                "UTF-8",
-                                null,
-                            )
+                        if (wv.tag != assetRelPath) {
+                            wv.tag = assetRelPath
+                            wv.loadDataWithBaseURL("https://localhost/", inlineSvgHtml, "text/html", "UTF-8", null)
                         }
                     },
                     modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                Text(
+                    text = "${themeSpec.name} · Stage ${stage.level}",
+                    style = LoveTheme.type.caption3,
+                    color = colors.textSecondary,
                 )
             }
 

@@ -659,6 +659,7 @@ private fun EditDateWheelDialog(
 ) {
     val colors = LoveTheme.colors
     var editableSlices by remember { mutableStateOf(initialSlices) }
+    var pendingRemoveSliceIdx by remember { mutableStateOf<Int?>(null) }
 
     Dialog(onDismissRequest = onDismiss) {
         Column(
@@ -739,7 +740,7 @@ private fun EditDateWheelDialog(
                                     .clip(CircleShape)
                                     .background(colors.surfaceSecondary)
                                     .clickable {
-                                        editableSlices = editableSlices.toMutableList().also { it.removeAt(idx) }
+                                        pendingRemoveSliceIdx = idx
                                     },
                             ) {
                                 LoveIcon(iconRes = LoveIcons.Trash, contentDescription = "Remove slice", tint = colors.error, size = 16.dp)
@@ -762,6 +763,21 @@ private fun EditDateWheelDialog(
                     enabled = editableSlices.count { it.label.isNotBlank() } >= 2,
                     onClick = { onSave(editableSlices) },
                     modifier = Modifier.weight(1f),
+                )
+            }
+            val delSliceIdx = pendingRemoveSliceIdx
+            if (delSliceIdx != null && delSliceIdx in editableSlices.indices) {
+                com.loveconnect.core.designsystem.components.LoveConfirmDeleteDialog(
+                    title = "Remove slice?",
+                    message = "Remove \"${editableSlices[delSliceIdx].label.ifBlank { "this option" }}\" from the Date Wheel?",
+                    confirmLabel = "Remove",
+                    onConfirm = {
+                        editableSlices = editableSlices.toMutableList().also {
+                            if (delSliceIdx in it.indices && it.size > 2) it.removeAt(delSliceIdx)
+                        }
+                        pendingRemoveSliceIdx = null
+                    },
+                    onDismiss = { pendingRemoveSliceIdx = null },
                 )
             }
         }

@@ -7,7 +7,10 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.media.ExifInterface
+import android.media.MediaDataSource
+import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Build
 import android.util.Base64
 import androidx.core.content.ContextCompat
 import com.loveconnect.app.util.GoogleDriveAuthHelper
@@ -111,8 +114,11 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.nio.file.StandardOpenOption
 import java.time.LocalDate
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -2144,6 +2150,63 @@ class LoveRepository @Inject constructor(
         }
     }
 
+    /**
+     * Stages a picked wallpaper into private app storage without mutating DataStore or pushing to
+     * partner yet, so Theme Studio can respect Settings Edit -> Cancel / Save.
+     */
+    suspend fun stageWallpaperFromUri(slot: SurfaceSlot, sourceUri: Uri): Result<SurfaceWallpaperConfig> = withContext(Dispatchers.IO) {
+        runCatching {
+            val bytes = prepareExifOrientedPhotoBytes(maxDim = 1280, quality = 80) {
+                context.contentResolver.openInputStream(sourceUri)
+            }
+            val blobId = "wp_${slot.name.lowercase()}_${System.currentTimeMillis()}"
+            val wpDir = File(context.filesDir, "wallpapers").apply {
+                mkdirs()
+                File(this, ".nomedia").apply { if (!exists()) createNewFile() }
+            }
+            val localFile = File(wpDir, "wp_$blobId.jpg")
+            writeBytesAtomically(localFile, bytes)
+            SurfaceWallpaperConfig(
+                vaultItemId = blobId,
+                localUri = localFile.toURI().toString(),
+            )
+        }
+    }
+
+    /**
+     * Persists a drafted theme spec, uploads any newly staged wallpaper blobs if synced with
+     * partner, prunes unused wallpaper files, and saves the theme atomically.
+     */
+    suspend fun saveThemeAndUploadStagedWallpapers(
+        spec: CustomThemeSpec,
+        stagedBlobIds: Set<String> = emptySet(),
+    ) = withContext(Dispatchers.IO) {
+        val wpDir = File(context.filesDir, "wallpapers").apply {
+            mkdirs()
+            File(this, ".nomedia").apply { if (!exists()) createNewFile() }
+        }
+        val stamped = spec.copy(
+            updatedByUid = syncEngine.currentUid ?: "me",
+            updatedAtEpochMs = System.currentTimeMillis(),
+        )
+        prefs.saveTheme(stamped)
+        pruneUnusedWallpapers(wpDir, stamped.wallpapers.values.map { it.localUri })
+        if (stamped.syncedWithPartner && syncEngine.isFirebaseConfigured) {
+            stamped.wallpapers.values.forEach { cfg ->
+                val blobId = cfg.vaultItemId
+                if (!blobId.isNullOrBlank() && blobId in stagedBlobIds && !cfg.localUri.isNullOrBlank()) {
+                    val file = runCatching { File(java.net.URI(cfg.localUri!!)) }.getOrNull()
+                    if (file != null && file.exists()) {
+                        runCatching {
+                            syncEngine.uploadEncryptedBinaryBlob(blobId, file.readBytes(), CryptoDomain.THEME)
+                        }
+                    }
+                }
+            }
+            syncEngine.pushEncryptedTheme(json.encodeToString(CustomThemeSpec.serializer(), stamped))
+        }
+    }
+
     // --- Pokes ---
 
     suspend fun sendPoke(pattern: PokePattern, whisper: String = "") {
@@ -2362,12 +2425,63 @@ class LoveRepository @Inject constructor(
             createdAtEpochMs = System.currentTimeMillis(),
         )
         db.vaultDao().upsert(item)
-        val syncedItem = syncVaultItemToPartnerAndDrive(item, encryptedFile, viewOnce = false)
-        sendTextMessage(
-            text = "Voice message · $durationLabel|$durationMs",
-            msgType = "voice",
-            vaultItemId = syncedItem.id,
+        val pendingMsgId = UUID.randomUUID().toString()
+        val msgBody = "Voice message · $durationLabel|$durationMs"
+        val now = System.currentTimeMillis()
+        val myUid = syncEngine.currentUid ?: "me"
+        db.messageDao().upsert(
+            MessageEntity(
+                id = pendingMsgId,
+                senderUid = myUid,
+                isFromMe = true,
+                msgType = "voice",
+                bodyText = msgBody,
+                vaultItemId = item.id,
+                isSynced = false,
+                createdAtEpochMs = now,
+            ),
         )
+        if (!isDeviceOnline()) {
+            haptics.error()
+            updateOutgoingChatState(
+                messageId = pendingMsgId,
+                status = ChatSendStatus.FAILED,
+                errorReason = "No internet connection",
+                retryAction = {
+                    updateOutgoingChatState(pendingMsgId, ChatSendStatus.SENDING, 0.5f)
+                    val s = syncVaultItemToPartnerAndDrive(item, encryptedFile, viewOnce = false)
+                    syncEngine.pushEncryptedMessage(SyncedMessageDto(id = pendingMsgId, senderUid = myUid, msgType = "voice", bodyText = msgBody, vaultItemId = s.id, createdAtEpochMs = now))
+                    db.messageDao().markSynced(pendingMsgId)
+                    updateOutgoingChatState(pendingMsgId, ChatSendStatus.SENT)
+                },
+            )
+            return
+        }
+        updateOutgoingChatState(pendingMsgId, ChatSendStatus.SENDING, 0.45f)
+        runCatching {
+            val syncedItem = syncVaultItemToPartnerAndDrive(item, encryptedFile, viewOnce = false)
+            updateOutgoingChatState(pendingMsgId, ChatSendStatus.SENDING, 0.85f)
+            syncEngine.pushEncryptedMessage(SyncedMessageDto(id = pendingMsgId, senderUid = myUid, msgType = "voice", bodyText = msgBody, vaultItemId = syncedItem.id, createdAtEpochMs = now))
+            db.messageDao().markSynced(pendingMsgId)
+            updateOutgoingChatState(pendingMsgId, ChatSendStatus.SENT)
+            haptics.tick()
+            sfx.playMessageSent()
+            relayPushBestEffort(RelayEventType.CHAT_MESSAGE, "Voice message · $durationLabel")
+        }.onFailure { err ->
+            haptics.error()
+            updateOutgoingChatState(
+                messageId = pendingMsgId,
+                status = ChatSendStatus.FAILED,
+                errorReason = if (!isDeviceOnline()) "No internet connection" else (err.message ?: "Upload failed"),
+                retryAction = {
+                    updateOutgoingChatState(pendingMsgId, ChatSendStatus.SENDING, 0.5f)
+                    val s = syncVaultItemToPartnerAndDrive(item, encryptedFile, viewOnce = false)
+                    syncEngine.pushEncryptedMessage(SyncedMessageDto(id = pendingMsgId, senderUid = myUid, msgType = "voice", bodyText = msgBody, vaultItemId = s.id, createdAtEpochMs = now))
+                    db.messageDao().markSynced(pendingMsgId)
+                    updateOutgoingChatState(pendingMsgId, ChatSendStatus.SENT)
+                },
+            )
+        }
     }
 
     suspend fun getPlayableVoiceBytes(vaultItemId: String): ByteArray? = withContext(Dispatchers.IO) {
@@ -2495,13 +2609,65 @@ class LoveRepository @Inject constructor(
             createdAtEpochMs = System.currentTimeMillis(),
         )
         db.vaultDao().upsert(item)
-        val syncedItem = syncVaultItemToPartnerAndDrive(item, encryptedFile, viewOnce = viewOnce)
-        sendTextMessage(
-            text = if (isAnimated) "Animated GIF" else "Photo (${syncedItem.sizeBytes / 1024} KB)",
-            msgType = if (isAnimated) "gif_vault" else "photo",
-            vaultItemId = syncedItem.id,
-            viewOnce = viewOnce,
+        val pendingMsgId = UUID.randomUUID().toString()
+        val msgType = if (isAnimated) "gif_vault" else "photo"
+        val msgBody = if (isAnimated) "Animated GIF" else "Photo (${item.sizeBytes / 1024} KB)"
+        val now = System.currentTimeMillis()
+        val myUid = syncEngine.currentUid ?: "me"
+        db.messageDao().upsert(
+            MessageEntity(
+                id = pendingMsgId,
+                senderUid = myUid,
+                isFromMe = true,
+                msgType = msgType,
+                bodyText = msgBody,
+                vaultItemId = item.id,
+                viewOnce = viewOnce,
+                isSynced = false,
+                createdAtEpochMs = now,
+            ),
         )
+        if (!isDeviceOnline()) {
+            haptics.error()
+            updateOutgoingChatState(
+                messageId = pendingMsgId,
+                status = ChatSendStatus.FAILED,
+                errorReason = "No internet connection",
+                retryAction = {
+                    updateOutgoingChatState(pendingMsgId, ChatSendStatus.SENDING, 0.55f)
+                    val s = syncVaultItemToPartnerAndDrive(item, encryptedFile, viewOnce = viewOnce)
+                    syncEngine.pushEncryptedMessage(SyncedMessageDto(id = pendingMsgId, senderUid = myUid, msgType = msgType, bodyText = msgBody, vaultItemId = s.id, viewOnce = viewOnce, createdAtEpochMs = now))
+                    db.messageDao().markSynced(pendingMsgId)
+                    updateOutgoingChatState(pendingMsgId, ChatSendStatus.SENT)
+                },
+            )
+            return@withContext isAnimated
+        }
+        updateOutgoingChatState(pendingMsgId, ChatSendStatus.SENDING, 0.45f)
+        runCatching {
+            val syncedItem = syncVaultItemToPartnerAndDrive(item, encryptedFile, viewOnce = viewOnce)
+            updateOutgoingChatState(pendingMsgId, ChatSendStatus.SENDING, 0.85f)
+            syncEngine.pushEncryptedMessage(SyncedMessageDto(id = pendingMsgId, senderUid = myUid, msgType = msgType, bodyText = msgBody, vaultItemId = syncedItem.id, viewOnce = viewOnce, createdAtEpochMs = now))
+            db.messageDao().markSynced(pendingMsgId)
+            updateOutgoingChatState(pendingMsgId, ChatSendStatus.SENT)
+            haptics.tick()
+            sfx.playMessageSent()
+            relayPushBestEffort(RelayEventType.CHAT_MESSAGE, if (isAnimated) "Sent a GIF" else "Sent a photo")
+        }.onFailure { err ->
+            haptics.error()
+            updateOutgoingChatState(
+                messageId = pendingMsgId,
+                status = ChatSendStatus.FAILED,
+                errorReason = if (!isDeviceOnline()) "No internet connection" else (err.message ?: "Upload failed"),
+                retryAction = {
+                    updateOutgoingChatState(pendingMsgId, ChatSendStatus.SENDING, 0.55f)
+                    val s = syncVaultItemToPartnerAndDrive(item, encryptedFile, viewOnce = viewOnce)
+                    syncEngine.pushEncryptedMessage(SyncedMessageDto(id = pendingMsgId, senderUid = myUid, msgType = msgType, bodyText = msgBody, vaultItemId = s.id, viewOnce = viewOnce, createdAtEpochMs = now))
+                    db.messageDao().markSynced(pendingMsgId)
+                    updateOutgoingChatState(pendingMsgId, ChatSendStatus.SENT)
+                },
+            )
+        }
         isAnimated
     }
 
@@ -3209,6 +3375,63 @@ class LoveRepository @Inject constructor(
         val key = Base64.decode(ready.wrappedFileKeyB64, Base64.NO_WRAP)
         val aad = "vault|${ready.scope}|${ready.id}".toByteArray(Charsets.UTF_8)
         vaultStorage.decryptToMemoryBytes(File(ready.localEncryptedPath), key, aad)
+    }
+
+    /**
+     * Extracts a video thumbnail directly from the encrypted Vault file via a seekable Tink
+     * StreamingAead `MediaDataSource` (zero temp files in cacheDir, zero 25 MB RAM limit).
+     */
+    suspend fun extractVaultVideoThumbnail(item: VaultItemEntity, maxDim: Int = 640): Bitmap? = withContext(Dispatchers.IO) {
+        val ready = runCatching { ensureVaultItemDownloaded(item) }.getOrDefault(item)
+        val file = File(ready.localEncryptedPath)
+        if (!file.exists() || file.length() == 0L || !vaultStorage.isContainedInVault(file)) {
+            return@withContext null
+        }
+        val (fileKey, aad) = vaultDecryptionParams(ready)
+        val mmr = MediaMetadataRetriever()
+        var decChannel: java.nio.channels.SeekableByteChannel? = null
+        try {
+            val openedDec = vaultStorage.openSeekableDecryptingChannel(file, fileKey, aad)
+            decChannel = openedDec
+            val plaintextSize = openedDec.size()
+            val dataSource = object : MediaDataSource() {
+                @Synchronized
+                override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
+                    if (size == 0) return 0
+                    if (position < 0L || position >= plaintextSize) return -1
+                    openedDec.position(position)
+                    val toRead = minOf(size.toLong(), plaintextSize - position).toInt()
+                    val bb = ByteBuffer.wrap(buffer, offset, toRead)
+                    var spins = 0
+                    var readCount: Int
+                    while (true) {
+                        readCount = openedDec.read(bb)
+                        if (readCount != 0) break
+                        spins++
+                        if (spins > 64) return -1
+                    }
+                    return if (readCount < 0) -1 else readCount
+                }
+
+                override fun getSize(): Long = plaintextSize
+
+                override fun close() {
+                    runCatching { openedDec.close() }
+                }
+            }
+            mmr.setDataSource(dataSource)
+            val primary = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                mmr.getScaledFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, maxDim, maxDim)
+            } else {
+                mmr.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            }
+            primary ?: mmr.getFrameAtTime(-1L)
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { mmr.release() }
+            runCatching { decChannel?.close() }
+        }
     }
 
     fun vaultDecryptionParams(item: VaultItemEntity): Pair<ByteArray, ByteArray> {

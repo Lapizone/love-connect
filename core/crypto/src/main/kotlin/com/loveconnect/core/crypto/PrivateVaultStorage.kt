@@ -14,8 +14,12 @@ import java.io.FileOutputStream
 import java.io.FilterOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
+import java.nio.channels.SeekableByteChannel
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.nio.file.StandardOpenOption
 
 /**
  * Hardened Zero-Leakage Private Vault Storage:
@@ -117,6 +121,46 @@ class PrivateVaultStorage(private val context: Context) {
         require(aad.isNotEmpty()) { "Vault AAD must be non-empty" }
         val target = blobFileFor(scope, itemId)
         return encryptStreamAtomically(source, target, fileKey, aad)
+    }
+
+    /**
+     * Opens a seekable Tink StreamingAead decrypting channel over an encrypted Vault file.
+     * Closing the returned channel also closes the underlying FileChannel.
+     */
+    fun openSeekableDecryptingChannel(
+        encryptedFile: File,
+        fileKey: ByteArray,
+        aad: ByteArray,
+    ): SeekableByteChannel {
+        require(isContainedInVault(encryptedFile)) { "Refusing to read outside vault root" }
+        require(aad.isNotEmpty()) { "Vault AAD must be non-empty" }
+        val fileChannel = FileChannel.open(encryptedFile.toPath(), StandardOpenOption.READ)
+        return try {
+            val streaming = CoupleCryptoEngine.createStreamingAead(fileKey)
+            val decChannel = streaming.newSeekableDecryptingChannel(fileChannel, aad)
+            object : SeekableByteChannel {
+                override fun read(dst: ByteBuffer): Int = decChannel.read(dst)
+                override fun write(src: ByteBuffer): Int = throw UnsupportedOperationException("Read-only")
+                override fun position(): Long = decChannel.position()
+                override fun position(newPosition: Long): SeekableByteChannel {
+                    decChannel.position(newPosition)
+                    return this
+                }
+                override fun size(): Long = decChannel.size()
+                override fun truncate(size: Long): SeekableByteChannel = throw UnsupportedOperationException("Read-only")
+                override fun isOpen(): Boolean = decChannel.isOpen
+                override fun close() {
+                    try {
+                        decChannel.close()
+                    } finally {
+                        fileChannel.close()
+                    }
+                }
+            }
+        } catch (t: Throwable) {
+            runCatching { fileChannel.close() }
+            throw t
+        }
     }
 
     /**

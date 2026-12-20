@@ -116,9 +116,20 @@ fun CollageStudioScreen(
         )
     }
     var spacingPx by remember { mutableIntStateOf(16) }
+    var cornerRadiusPx by remember { mutableIntStateOf(20) }
+    var aspectMode by remember { mutableStateOf("4:5") }
+    var orderedBitmaps by remember(bitmaps) { mutableStateOf(bitmaps) }
     var bgIdx by remember { mutableIntStateOf(0) }
     var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var editorBitmap by remember { mutableStateOf<Bitmap?>(null) }
+
+    val (previewW, previewH) = when (aspectMode) {
+        "1:1" -> 960 to 960
+        "9:16" -> 720 to 1280
+        "3:4" -> 900 to 1200
+        else -> 900 to 1125
+    }
+    val previewAspect = previewW.toFloat() / previewH.toFloat()
 
     BackHandler {
         if (editorBitmap != null) editorBitmap = null else onBack()
@@ -139,15 +150,16 @@ fun CollageStudioScreen(
         return
     }
 
-    LaunchedEffect(bitmaps, selectedTemplate, spacingPx, bgIdx) {
+    LaunchedEffect(orderedBitmaps, selectedTemplate, spacingPx, cornerRadiusPx, aspectMode, bgIdx) {
         previewBitmap = withContext(Dispatchers.Default) {
             renderCollageBitmap(
-                sources = bitmaps,
+                sources = orderedBitmaps,
                 template = selectedTemplate,
-                outW = 900,
-                outH = 1125,
+                outW = previewW,
+                outH = previewH,
                 gapPx = spacingPx,
                 bgArgb = COLLAGE_BG_SWATCHES[bgIdx].toArgb(),
+                cornerRadius = cornerRadiusPx.toFloat(),
             )
         }
     }
@@ -201,7 +213,7 @@ fun CollageStudioScreen(
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
                         .fillMaxSize()
-                        .aspectRatio(4f / 5f)
+                        .aspectRatio(previewAspect)
                         .clip(RoundedCornerShape(LoveRadius.R16)),
                 )
             }
@@ -225,6 +237,40 @@ fun CollageStudioScreen(
                     },
                 )
             }
+        }
+
+        // Aspect Ratio + Shuffle Order + Corner Radius
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+        ) {
+            listOf("4:5", "1:1", "3:4", "9:16").forEach { ratio ->
+                LoveSelectChip(
+                    label = ratio,
+                    selected = aspectMode == ratio,
+                    onClick = { tapFeedback(); aspectMode = ratio },
+                )
+            }
+            listOf(0 to "Sharp", 20 to "Soft", 42 to "Round").forEach { (cr, lbl) ->
+                LoveSelectChip(
+                    label = lbl,
+                    selected = cornerRadiusPx == cr,
+                    onClick = { tapFeedback(); cornerRadiusPx = cr },
+                )
+            }
+            LoveSelectChip(
+                label = "Shuffle",
+                selected = false,
+                onClick = {
+                    tapFeedback()
+                    if (orderedBitmaps.size >= 2) {
+                        orderedBitmaps = orderedBitmaps.drop(1) + orderedBitmaps.first()
+                    }
+                },
+            )
         }
 
         // Frame Spacing & Background Color Swatches
@@ -269,12 +315,13 @@ fun CollageStudioScreen(
                 scope.launch {
                     val hiRes = withContext(Dispatchers.Default) {
                         renderCollageBitmap(
-                            sources = bitmaps,
+                            sources = orderedBitmaps,
                             template = selectedTemplate,
-                            outW = 1440,
-                            outH = 1800,
+                            outW = (previewW * 1.6f).toInt(),
+                            outH = (previewH * 1.6f).toInt(),
                             gapPx = (spacingPx * 1.6f).toInt(),
                             bgArgb = COLLAGE_BG_SWATCHES[bgIdx].toArgb(),
+                            cornerRadius = (cornerRadiusPx * 1.6f),
                         )
                     }
                     editorBitmap = hiRes
@@ -292,6 +339,7 @@ private fun renderCollageBitmap(
     outH: Int,
     gapPx: Int,
     bgArgb: Int,
+    cornerRadius: Float = 16f,
 ): Bitmap {
     val safe = if (sources.isEmpty()) return Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888) else sources
     val out = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
@@ -305,7 +353,7 @@ private fun renderCollageBitmap(
 
     fun pic(idx: Int): Bitmap = safe[idx % safe.size]
 
-    fun drawCenterCrop(bmp: Bitmap, dst: RectF, radius: Float = 16f) {
+    fun drawCenterCrop(bmp: Bitmap, dst: RectF, radius: Float = cornerRadius) {
         if (dst.width() <= 1f || dst.height() <= 1f) return
         val save = canvas.save()
         if (radius > 0f) {

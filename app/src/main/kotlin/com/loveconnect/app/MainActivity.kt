@@ -416,8 +416,11 @@ class MainActivity : FragmentActivity() {
                                 )
                             }
                             composable("theme_studio") {
-                                ThemeStudioScreen(
+                                SettingsScreen(
                                     repository = repository,
+                                    appUpdateManager = appUpdateManager,
+                                    initialModule = com.loveconnect.app.feature.settings.SettingsModule.THEME_STUDIO,
+                                    onOpenThemeStudio = {},
                                     onBack = { navController.popBackStack() },
                                 )
                             }

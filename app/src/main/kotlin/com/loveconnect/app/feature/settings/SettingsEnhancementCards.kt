@@ -41,6 +41,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -65,15 +66,57 @@ import com.loveconnect.core.designsystem.tokens.LoveSpacing
 import com.loveconnect.core.network.push.LoveNotificationManager
 import kotlinx.coroutines.launch
 
+internal data class GardenWidgetDraft(
+    val gardenStyle: String,
+    val gardenThemeId: String,
+    val widget4x2Style: String,
+    val widgetAccentHex: String,
+    val widgetShowDays: Boolean,
+    val widgetShowMonthsary: Boolean,
+    val widgetShowMood: Boolean,
+    val widgetShowQuickActions: Boolean,
+) {
+    companion object {
+        fun from(profile: CoupleProfilePrefs) = GardenWidgetDraft(
+            gardenStyle = profile.gardenStyle,
+            gardenThemeId = profile.gardenThemeId,
+            widget4x2Style = profile.widget4x2Style,
+            widgetAccentHex = profile.widgetAccentHex,
+            widgetShowDays = profile.widgetShowDays,
+            widgetShowMonthsary = profile.widgetShowMonthsary,
+            widgetShowMood = profile.widgetShowMood,
+            widgetShowQuickActions = profile.widgetShowQuickActions,
+        )
+    }
+}
+
+internal data class CallsAudioDraft(
+    val noiseCancellationLevel: Int,
+    val voiceClarityEnabled: Boolean,
+    val voiceClarityBoost: Int,
+    val hdVideoEnabled: Boolean,
+    val autoFadeUi: Boolean,
+) {
+    companion object {
+        fun from(profile: CoupleProfilePrefs) = CallsAudioDraft(
+            noiseCancellationLevel = profile.callNoiseCancellationLevel,
+            voiceClarityEnabled = profile.callVoiceClarityEnabled,
+            voiceClarityBoost = profile.callVoiceClarityBoost,
+            hdVideoEnabled = profile.callHdVideoEnabled,
+            autoFadeUi = profile.callAutoFadeUi,
+        )
+    }
+}
+
 @Composable
 internal fun AppearanceGardenAndWidgetSettingsCard(
     repository: LoveRepository,
-    profile: CoupleProfilePrefs,
-    onOpenThemeStudio: () -> Unit,
+    isEditing: Boolean,
+    draft: GardenWidgetDraft,
+    onDraftChange: (GardenWidgetDraft) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = LoveTheme.colors
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val tapFeedback = LocalLoveTapFeedback.current
     val downloadMap by repository.gardenAssets.downloadProgress.collectAsStateWithLifecycle()
@@ -87,47 +130,25 @@ internal fun AppearanceGardenAndWidgetSettingsCard(
             modifier = Modifier.fillMaxWidth(),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                LoveIcon(iconRes = LoveIcons.Palette, contentDescription = null, tint = colors.textAccent, size = 20.dp)
+                LoveIcon(iconRes = LoveIcons.Sparkle, contentDescription = null, tint = colors.textAccent, size = 20.dp)
                 Spacer(modifier = Modifier.width(LoveSpacing.Space75))
-                Text(text = "Theme, garden & widgets", style = LoveTheme.type.title2, color = colors.textPrimary)
+                Text(text = "Garden & widgets", style = LoveTheme.type.title2, color = colors.textPrimary)
             }
         }
         Spacer(modifier = Modifier.height(LoveSpacing.Space100))
 
-        // Relocated Theme Studio Entry Card
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(LoveRadius.R16))
-                .background(colors.surfaceAccentSubtle)
-                .border(1.dp, colors.borderAction, RoundedCornerShape(LoveRadius.R16))
-                .clickable { tapFeedback(); onOpenThemeStudio() }
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(text = "Theme studio", style = LoveTheme.type.title3, color = colors.textPrimary)
-                Text(
-                    text = "Custom colors, dark mode & synced wallpapers",
-                    style = LoveTheme.type.caption4,
-                    color = colors.textSecondary,
-                )
-            }
-            LoveIcon(iconRes = LoveIcons.CaretRight, contentDescription = "Open Theme Studio", tint = colors.textAccent, size = 18.dp)
-        }
-
-        Spacer(modifier = Modifier.height(LoveSpacing.Space200))
-
         // Living Garden 12-Theme Picker (6 Vector + 6 Anime)
         Text(text = "Living garden style (10 stages)", style = LoveTheme.type.title3, color = colors.textPrimary)
         Spacer(modifier = Modifier.height(6.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth().graphicsLayer { alpha = if (isEditing) 1f else 0.72f },
+        ) {
             listOf(
                 GardenAssetRepository.STYLE_VECTOR to "Vector (Instant)",
                 GardenAssetRepository.STYLE_ANIME to "Anime (HD WebP)",
             ).forEach { (styleKey, label) ->
-                val active = profile.gardenStyle == styleKey
+                val active = draft.gardenStyle == styleKey
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
@@ -135,11 +156,9 @@ internal fun AppearanceGardenAndWidgetSettingsCard(
                         .clip(RoundedCornerShape(LoveRadius.R12))
                         .background(if (active) colors.actionPrimary else colors.surfaceSecondary)
                         .border(1.dp, if (active) colors.actionPrimary else colors.borderPrimary, RoundedCornerShape(LoveRadius.R12))
-                        .clickable {
+                        .clickable(enabled = isEditing) {
                             tapFeedback()
-                            scope.launch {
-                                repository.prefs.updateProfile { it.copy(gardenStyle = styleKey) }
-                            }
+                            onDraftChange(draft.copy(gardenStyle = styleKey))
                         }
                         .padding(vertical = 10.dp),
                 ) {
@@ -155,10 +174,13 @@ internal fun AppearanceGardenAndWidgetSettingsCard(
 
         Row(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            modifier = Modifier
+                .fillMaxWidth()
+                .graphicsLayer { alpha = if (isEditing) 1f else 0.72f }
+                .horizontalScroll(rememberScrollState()),
         ) {
             GardenAssetRepository.THEMES.forEach { t ->
-                val selected = profile.gardenThemeId == t.id
+                val selected = draft.gardenThemeId == t.id
                 val downloaded = remember(t.id, cacheRev) { repository.gardenAssets.isAnimePackDownloaded(t.id) }
                 val dlPct = downloadMap[t.id]
                 Column(
@@ -171,20 +193,15 @@ internal fun AppearanceGardenAndWidgetSettingsCard(
                             color = if (selected) colors.actionPrimary else colors.borderPrimary,
                             shape = RoundedCornerShape(LoveRadius.R16),
                         )
-                        .clickable {
+                        .clickable(enabled = isEditing) {
                             tapFeedback()
-                            scope.launch {
-                                repository.prefs.updateProfile { it.copy(gardenThemeId = t.id) }
-                                if (profile.gardenStyle == GardenAssetRepository.STYLE_ANIME && !downloaded && dlPct == null) {
-                                    repository.gardenAssets.downloadAnimePack(t.id)
-                                }
-                            }
+                            onDraftChange(draft.copy(gardenThemeId = t.id))
                         }
                         .padding(10.dp),
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                         Box(modifier = Modifier.size(14.dp).clip(CircleShape).background(Color(t.accentHex)))
-                        if (profile.gardenStyle == GardenAssetRepository.STYLE_ANIME) {
+                        if (draft.gardenStyle == GardenAssetRepository.STYLE_ANIME) {
                             when {
                                 dlPct != null -> CircularProgressIndicator(
                                     progress = { dlPct },
@@ -197,11 +214,11 @@ internal fun AppearanceGardenAndWidgetSettingsCard(
                                     contentDescription = "Delete pack",
                                     tint = colors.textTertiary,
                                     size = 14.dp,
-                                    modifier = Modifier.clickable { pendingDeletePackId = t.id },
+                                    modifier = Modifier.clickable(enabled = isEditing) { pendingDeletePackId = t.id },
                                 )
                                 else -> LoveIcon(
                                     iconRes = LoveIcons.Download,
-                                    contentDescription = "Download pack",
+                                    contentDescription = "Download on save",
                                     tint = colors.textAccent,
                                     size = 14.dp,
                                 )
@@ -211,7 +228,7 @@ internal fun AppearanceGardenAndWidgetSettingsCard(
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(text = t.name, style = LoveTheme.type.caption2, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
-                        text = if (profile.gardenStyle == GardenAssetRepository.STYLE_ANIME && downloaded) "Anime saved" else t.subtitle,
+                        text = if (draft.gardenStyle == GardenAssetRepository.STYLE_ANIME && downloaded) "Anime saved" else t.subtitle,
                         style = LoveTheme.type.caption5,
                         color = colors.textSecondary,
                         maxLines = 1,
@@ -228,7 +245,10 @@ internal fun AppearanceGardenAndWidgetSettingsCard(
         Spacer(modifier = Modifier.height(6.dp))
         Row(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            modifier = Modifier
+                .fillMaxWidth()
+                .graphicsLayer { alpha = if (isEditing) 1f else 0.72f }
+                .horizontalScroll(rememberScrollState()),
         ) {
             listOf(
                 "VELVET_BANNER" to "Velvet",
@@ -237,20 +257,16 @@ internal fun AppearanceGardenAndWidgetSettingsCard(
                 "MINIMAL_DARK" to "Minimal",
                 "MATCH_THEME" to "Match app",
             ).forEach { (key, label) ->
-                val active = profile.widget4x2Style == key
+                val active = draft.widget4x2Style == key
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .clip(RoundedCornerShape(LoveRadius.Full))
                         .background(if (active) colors.actionPrimary else colors.surfaceSecondary)
                         .border(1.dp, if (active) colors.actionPrimary else colors.borderPrimary, RoundedCornerShape(LoveRadius.Full))
-                        .clickable {
+                        .clickable(enabled = isEditing) {
                             tapFeedback()
-                            scope.launch {
-                                repository.prefs.updateProfile { it.copy(widget4x2Style = key) }
-                                LovePictureWidget.refreshAll(context)
-                                repository.showTopToast("Widget updated")
-                            }
+                            onDraftChange(draft.copy(widget4x2Style = key))
                         }
                         .padding(horizontal = 12.dp, vertical = 7.dp),
                 ) {
@@ -259,22 +275,23 @@ internal fun AppearanceGardenAndWidgetSettingsCard(
             }
         }
         Spacer(modifier = Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.graphicsLayer { alpha = if (isEditing) 1f else 0.72f },
+        ) {
             Text("Accent:", style = LoveTheme.type.caption4, color = colors.textSecondary)
             listOf("" to colors.actionPrimary, "#E5987E" to Color(0xFFE5987E), "#D98B9A" to Color(0xFFD98B9A), "#8CC084" to Color(0xFF8CC084), "#8CB6E8" to Color(0xFF8CB6E8), "#C0A4F0" to Color(0xFFC0A4F0)).forEach { (hex, col) ->
-                val active = profile.widgetAccentHex == hex
+                val active = draft.widgetAccentHex == hex
                 Box(
                     modifier = Modifier
                         .size(26.dp)
                         .clip(CircleShape)
                         .background(col)
                         .border(if (active) 2.5.dp else 1.dp, if (active) Color.White else colors.borderPrimary, CircleShape)
-                        .clickable {
+                        .clickable(enabled = isEditing) {
                             tapFeedback()
-                            scope.launch {
-                                repository.prefs.updateProfile { it.copy(widgetAccentHex = hex) }
-                                LovePictureWidget.refreshAll(context)
-                            }
+                            onDraftChange(draft.copy(widgetAccentHex = hex))
                         },
                 )
             }
@@ -282,26 +299,26 @@ internal fun AppearanceGardenAndWidgetSettingsCard(
         Spacer(modifier = Modifier.height(8.dp))
         Row(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            modifier = Modifier
+                .fillMaxWidth()
+                .graphicsLayer { alpha = if (isEditing) 1f else 0.72f }
+                .horizontalScroll(rememberScrollState()),
         ) {
-            listOf<Triple<String, Boolean, suspend (Boolean) -> Unit>>(
-                Triple("Days", profile.widgetShowDays) { v -> repository.prefs.updateProfile { it.copy(widgetShowDays = v) } },
-                Triple("Monthsary", profile.widgetShowMonthsary) { v -> repository.prefs.updateProfile { it.copy(widgetShowMonthsary = v) } },
-                Triple("Mood", profile.widgetShowMood) { v -> repository.prefs.updateProfile { it.copy(widgetShowMood = v) } },
-                Triple("Buttons", profile.widgetShowQuickActions) { v -> repository.prefs.updateProfile { it.copy(widgetShowQuickActions = v) } },
-            ).forEach { (label, checked, setter) ->
+            listOf(
+                Triple("Days", draft.widgetShowDays) { v: Boolean -> draft.copy(widgetShowDays = v) },
+                Triple("Monthsary", draft.widgetShowMonthsary) { v: Boolean -> draft.copy(widgetShowMonthsary = v) },
+                Triple("Mood", draft.widgetShowMood) { v: Boolean -> draft.copy(widgetShowMood = v) },
+                Triple("Buttons", draft.widgetShowQuickActions) { v: Boolean -> draft.copy(widgetShowQuickActions = v) },
+            ).forEach { (label, checked, updater) ->
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .clip(RoundedCornerShape(LoveRadius.R12))
                         .background(if (checked) colors.surfaceAccentSubtle else colors.surfaceSecondary)
                         .border(1.dp, if (checked) colors.borderAction else colors.borderPrimary, RoundedCornerShape(LoveRadius.R12))
-                        .clickable {
+                        .clickable(enabled = isEditing) {
                             tapFeedback()
-                            scope.launch {
-                                setter(!checked)
-                                LovePictureWidget.refreshAll(context)
-                            }
+                            onDraftChange(updater(!checked))
                         }
                         .padding(horizontal = 10.dp, vertical = 6.dp),
                 ) {
@@ -335,12 +352,12 @@ internal fun AppearanceGardenAndWidgetSettingsCard(
 
 @Composable
 internal fun CallsAudioStudioSettingsCard(
-    repository: LoveRepository,
-    profile: CoupleProfilePrefs,
+    isEditing: Boolean,
+    draft: CallsAudioDraft,
+    onDraftChange: (CallsAudioDraft) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = LoveTheme.colors
-    val scope = rememberCoroutineScope()
     val tapFeedback = LocalLoveTapFeedback.current
 
     LoveCard(outerRadius = LoveRadius.R24, modifier = modifier.fillMaxWidth()) {
@@ -353,9 +370,12 @@ internal fun CallsAudioStudioSettingsCard(
 
         Text(text = "Noise cancellation (Krisp mode)", style = LoveTheme.type.title4, color = colors.textPrimary)
         Spacer(modifier = Modifier.height(6.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.fillMaxWidth().graphicsLayer { alpha = if (isEditing) 1f else 0.72f },
+        ) {
             listOf(0 to "Off", 1 to "Std", 2 to "Strong", 3 to "Max").forEach { (lvl, label) ->
-                val active = profile.callNoiseCancellationLevel == lvl
+                val active = draft.noiseCancellationLevel == lvl
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
@@ -363,12 +383,9 @@ internal fun CallsAudioStudioSettingsCard(
                         .clip(RoundedCornerShape(LoveRadius.R12))
                         .background(if (active) colors.actionPrimary else colors.surfaceSecondary)
                         .border(1.dp, if (active) colors.actionPrimary else colors.borderPrimary, RoundedCornerShape(LoveRadius.R12))
-                        .clickable {
+                        .clickable(enabled = isEditing) {
                             tapFeedback()
-                            scope.launch {
-                                repository.prefs.updateProfile { it.copy(callNoiseCancellationLevel = lvl) }
-                                repository.syncCallSettingsToEngine()
-                            }
+                            onDraftChange(draft.copy(noiseCancellationLevel = lvl))
                         }
                         .padding(vertical = 8.dp),
                 ) {
@@ -384,26 +401,22 @@ internal fun CallsAudioStudioSettingsCard(
                 Text("Brightens partner speech & evens volume", style = LoveTheme.type.caption5, color = colors.textSecondary)
             }
             Switch(
-                checked = profile.callVoiceClarityEnabled,
+                checked = draft.voiceClarityEnabled,
+                enabled = isEditing,
                 onCheckedChange = { checked ->
                     tapFeedback()
-                    scope.launch {
-                        repository.prefs.updateProfile { it.copy(callVoiceClarityEnabled = checked) }
-                        repository.syncCallSettingsToEngine()
-                    }
+                    onDraftChange(draft.copy(voiceClarityEnabled = checked))
                 },
             )
         }
-        if (profile.callVoiceClarityEnabled) {
-            Text("Boost strength: ${profile.callVoiceClarityBoost}%", style = LoveTheme.type.monoCaption, color = colors.textSecondary)
+        if (draft.voiceClarityEnabled) {
+            Text("Boost strength: ${draft.voiceClarityBoost}%", style = LoveTheme.type.monoCaption, color = colors.textSecondary)
             Slider(
-                value = profile.callVoiceClarityBoost.toFloat(),
+                value = draft.voiceClarityBoost.toFloat(),
                 valueRange = 0f..100f,
+                enabled = isEditing,
                 onValueChange = { v ->
-                    scope.launch {
-                        repository.prefs.updateProfile { it.copy(callVoiceClarityBoost = v.toInt()) }
-                        repository.syncCallSettingsToEngine()
-                    }
+                    onDraftChange(draft.copy(voiceClarityBoost = v.toInt()))
                 },
             )
         }
@@ -414,13 +427,11 @@ internal fun CallsAudioStudioSettingsCard(
                 Text("Streams highest quality; drops only if unstable", style = LoveTheme.type.caption5, color = colors.textSecondary)
             }
             Switch(
-                checked = profile.callHdVideoEnabled,
+                checked = draft.hdVideoEnabled,
+                enabled = isEditing,
                 onCheckedChange = { checked ->
                     tapFeedback()
-                    scope.launch {
-                        repository.prefs.updateProfile { it.copy(callHdVideoEnabled = checked) }
-                        repository.syncCallSettingsToEngine()
-                    }
+                    onDraftChange(draft.copy(hdVideoEnabled = checked))
                 },
             )
         }
@@ -431,12 +442,11 @@ internal fun CallsAudioStudioSettingsCard(
                 Text("Hides buttons after 4s idle for clean video view", style = LoveTheme.type.caption5, color = colors.textSecondary)
             }
             Switch(
-                checked = profile.callAutoFadeUi,
+                checked = draft.autoFadeUi,
+                enabled = isEditing,
                 onCheckedChange = { checked ->
                     tapFeedback()
-                    scope.launch {
-                        repository.prefs.updateProfile { it.copy(callAutoFadeUi = checked) }
-                    }
+                    onDraftChange(draft.copy(autoFadeUi = checked))
                 },
             )
         }

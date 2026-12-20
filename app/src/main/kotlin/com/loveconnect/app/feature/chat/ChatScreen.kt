@@ -169,6 +169,14 @@ import kotlin.math.sin
 
 private const val MAX_KEYBOARD_MEDIA_BYTES = 12 * 1024 * 1024 // 12 MB ceiling for Gboard/IME GIFs
 
+private object ChatMediaThumbCache {
+    private val cache = android.util.LruCache<String, ImageBitmap>(40)
+    fun get(id: String): ImageBitmap? = cache.get(id)
+    fun put(id: String, bmp: ImageBitmap) {
+        cache.put(id, bmp)
+    }
+}
+
 private sealed interface ChatTimelineItem {
     val stableKey: String
     data class DayDivider(val dateIso: String, val label: String) : ChatTimelineItem {
@@ -2897,18 +2905,34 @@ private fun ChatBubbleItem(
                         isMedia || (isEncryptedGif && message.viewOnce) -> {
                             val opened = message.viewOnce && message.viewedAtEpochMs != null
                             val isVid = message.msgType == "video"
-                            var inlineThumb by remember(message.id, syncedVaultItem?.id) { mutableStateOf<ImageBitmap?>(null) }
+                            var inlineThumb by remember(message.id, syncedVaultItem?.id) {
+                                mutableStateOf<ImageBitmap?>(
+                                    syncedVaultItem?.id?.let { ChatMediaThumbCache.get(it) },
+                                )
+                            }
                             LaunchedEffect(message.id, syncedVaultItem?.id, syncedVaultItem?.localEncryptedPath, opened) {
                                 if (message.viewOnce || opened || inlineThumb != null) return@LaunchedEffect
                                 val item = syncedVaultItem ?: message.vaultItemId?.let { repository.getVaultItemById(it) } ?: return@LaunchedEffect
+                                ChatMediaThumbCache.get(item.id)?.let {
+                                    inlineThumb = it
+                                    return@LaunchedEffect
+                                }
                                 val ready = runCatching { repository.ensureVaultItemDownloaded(item) }.getOrDefault(item)
                                 val f = File(ready.localEncryptedPath)
                                 if (!f.exists() || f.length() == 0L) return@LaunchedEffect
-                                if (!isVid) {
-                                    inlineThumb = runCatching {
-                                        val bytes = repository.decryptVaultImageToRam(ready)
-                                        repository.decodeScaledBitmapOffMain(bytes, maxDim = 640)?.asImageBitmap()
-                                    }.getOrNull()
+                                val extracted = withContext(Dispatchers.IO) {
+                                    if (!isVid) {
+                                        runCatching {
+                                            val bytes = repository.decryptVaultImageToRam(ready)
+                                            repository.decodeScaledBitmapOffMain(bytes, maxDim = 640)?.asImageBitmap()
+                                        }.getOrNull()
+                                    } else {
+                                        repository.extractVaultVideoThumbnail(ready, maxDim = 640)?.asImageBitmap()
+                                    }
+                                }
+                                if (extracted != null) {
+                                    ChatMediaThumbCache.put(item.id, extracted)
+                                    inlineThumb = extracted
                                 }
                             }
 
@@ -2917,16 +2941,47 @@ private fun ChatBubbleItem(
                                     contentAlignment = Alignment.Center,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .heightIn(min = 140.dp, max = 230.dp)
+                                        .heightIn(min = 148.dp, max = 236.dp)
                                         .clip(RoundedCornerShape(LoveRadius.R16))
                                         .background(colors.surfaceSecondary),
                                 ) {
                                     Image(
                                         bitmap = inlineThumb!!,
-                                        contentDescription = message.bodyText.ifBlank { "Shared photo" },
+                                        contentDescription = message.bodyText.ifBlank { if (isVid) "Shared video" else "Shared photo" },
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier.fillMaxSize(),
                                     )
+                                    if (isVid) {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .size(50.dp)
+                                                .clip(CircleShape)
+                                                .background(Color.Black.copy(alpha = 0.58f))
+                                                .border(1.5.dp, Color.White.copy(alpha = 0.9f), CircleShape),
+                                        ) {
+                                            LoveIcon(
+                                                iconRes = LoveIcons.Video,
+                                                contentDescription = "Play video",
+                                                tint = Color.White,
+                                                size = 24.dp,
+                                            )
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.BottomStart)
+                                                .padding(8.dp)
+                                                .clip(RoundedCornerShape(LoveRadius.R8))
+                                                .background(Color.Black.copy(alpha = 0.65f))
+                                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                                        ) {
+                                            Text(
+                                                text = "VIDEO${syncedVaultItem?.let { " · ${com.loveconnect.core.common.storage.VaultStorageCalculator.formatBytes(it.sizeBytes)}" }.orEmpty()}",
+                                                style = LoveTheme.type.caption5,
+                                                color = Color.White,
+                                            )
+                                        }
+                                    }
                                 }
                             } else {
                                 Row(verticalAlignment = Alignment.CenterVertically) {

@@ -27,6 +27,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.loveconnect.app.data.LoveRepository
@@ -167,8 +168,8 @@ fun SpaceHubScreen(
                     icon = LoveIcons.Gear,
                     tone = colors.warning,
                     title = "Settings",
-                    metric = "Themes & more",
-                    subtitle = "Theme studio, garden & calls",
+                    metric = "All modules",
+                    subtitle = "Themes, garden & calls",
                     onClick = { onNavigate("settings") },
                     modifier = Modifier.weight(1f),
                 )
@@ -222,26 +223,55 @@ private fun SpaceBigIconCompactCard(
     modifier: Modifier = Modifier,
 ) {
     val colors = LoveTheme.colors
-    LoveCard(outerRadius = LoveRadius.R24, modifier = modifier, onClick = onClick) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-            modifier = Modifier.fillMaxWidth(),
+    LoveCard(
+        outerRadius = LoveRadius.R24,
+        modifier = modifier.height(148.dp),
+        onClick = onClick,
+    ) {
+        Column(
+            verticalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxSize(),
         ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(48.dp)
-                    .clip(RoundedCornerShape(LoveRadius.R16))
-                    .background(tone.copy(alpha = 0.16f)),
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth(),
             ) {
-                LoveIcon(iconRes = icon, contentDescription = null, tint = tone, size = 26.dp)
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(LoveRadius.R16))
+                        .background(tone.copy(alpha = 0.16f)),
+                ) {
+                    LoveIcon(iconRes = icon, contentDescription = null, tint = tone, size = 26.dp)
+                }
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = metric,
+                    style = LoveTheme.type.monoCaption,
+                    color = colors.textAccent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
-            Text(text = metric, style = LoveTheme.type.monoCaption, color = colors.textAccent)
+            Column {
+                Text(
+                    text = title,
+                    style = LoveTheme.type.title3,
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    style = LoveTheme.type.caption5,
+                    color = colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
-        Spacer(modifier = Modifier.height(LoveSpacing.Space100))
-        Text(text = title, style = LoveTheme.type.title3, color = colors.textPrimary)
-        Spacer(modifier = Modifier.height(2.dp))
-        Text(text = subtitle, style = LoveTheme.type.caption5, color = colors.textSecondary)
     }
 }

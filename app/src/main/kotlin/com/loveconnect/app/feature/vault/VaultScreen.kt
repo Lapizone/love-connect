@@ -49,6 +49,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -966,6 +967,10 @@ private fun VaultGridTile(
                 val bytes = repository.decryptVaultImageToRam(item)
                 repository.decodeScaledBitmapOffMain(bytes, maxDim = if (compactMode) 360 else 640)?.asImageBitmap()
             }.onSuccess { bitmap = it }
+        } else {
+            runCatching {
+                repository.extractVaultVideoThumbnail(item, maxDim = if (compactMode) 360 else 640)?.asImageBitmap()
+            }.onSuccess { bitmap = it }
         }
     }
 
@@ -988,10 +993,27 @@ private fun VaultGridTile(
             if (bitmap != null) {
                 Image(
                     bitmap = bitmap!!,
-                    contentDescription = item.caption.ifBlank { "Private photo" },
+                    contentDescription = item.caption.ifBlank { if (isVideo) "Private video" else "Private photo" },
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
                 )
+                if (isVideo) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.56f))
+                            .border(1.dp, Color.White.copy(alpha = 0.85f), CircleShape),
+                    ) {
+                        LoveIcon(
+                            iconRes = LoveIcons.Video,
+                            contentDescription = "Video",
+                            tint = Color.White,
+                            size = 14.dp,
+                        )
+                    }
+                }
             } else {
                 LoveIcon(
                     iconRes = if (isVideo) LoveIcons.Video else LoveIcons.Images,
@@ -1041,10 +1063,27 @@ private fun VaultGridTile(
             if (bitmap != null) {
                 Image(
                     bitmap = bitmap!!,
-                    contentDescription = item.caption.ifBlank { "Private photo" },
+                    contentDescription = item.caption.ifBlank { if (isVideo) "Private video" else "Private photo" },
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
                 )
+                if (isVideo) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.56f))
+                            .border(1.5.dp, Color.White.copy(alpha = 0.85f), CircleShape),
+                    ) {
+                        LoveIcon(
+                            iconRes = LoveIcons.Video,
+                            contentDescription = "Video",
+                            tint = Color.White,
+                            size = 20.dp,
+                        )
+                    }
+                }
             } else {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     LoveIcon(
