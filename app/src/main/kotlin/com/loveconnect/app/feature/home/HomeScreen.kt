@@ -276,29 +276,16 @@ fun HomeScreen(
                     }
                 }
                 Spacer(modifier = Modifier.width(LoveSpacing.Space75))
-                Row(horizontalArrangement = Arrangement.spacedBy(LoveSpacing.Space75)) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .defaultMinSize(minWidth = LoveSpacing.MinTouchTarget, minHeight = LoveSpacing.MinTouchTarget)
-                            .clip(RoundedCornerShape(LoveRadius.R16))
-                            .background(colors.surfacePrimary)
-                            .border(1.dp, colors.borderPrimary, RoundedCornerShape(LoveRadius.R16))
-                            .clickable { tapFeedback(); onNavigateToRoute("theme_studio") },
-                    ) {
-                        LoveIcon(iconRes = LoveIcons.Palette, contentDescription = "Theme studio")
-                    }
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .defaultMinSize(minWidth = LoveSpacing.MinTouchTarget, minHeight = LoveSpacing.MinTouchTarget)
-                            .clip(RoundedCornerShape(LoveRadius.R16))
-                            .background(colors.surfacePrimary)
-                            .border(1.dp, colors.borderPrimary, RoundedCornerShape(LoveRadius.R16))
-                            .clickable { tapFeedback(); onNavigateToRoute("settings") },
-                    ) {
-                        LoveIcon(iconRes = LoveIcons.Gear, contentDescription = "Couple settings")
-                    }
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = LoveSpacing.MinTouchTarget, minHeight = LoveSpacing.MinTouchTarget)
+                        .clip(RoundedCornerShape(LoveRadius.R16))
+                        .background(colors.surfacePrimary)
+                        .border(1.dp, colors.borderPrimary, RoundedCornerShape(LoveRadius.R16))
+                        .clickable { tapFeedback(); onNavigateToRoute("settings") },
+                ) {
+                    LoveIcon(iconRes = LoveIcons.Gear, contentDescription = "Couple settings")
                 }
             }
 

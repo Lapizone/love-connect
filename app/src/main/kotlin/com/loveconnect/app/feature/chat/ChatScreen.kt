@@ -91,6 +91,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -175,6 +176,13 @@ private object ChatMediaThumbCache {
     fun put(id: String, bmp: ImageBitmap) {
         cache.put(id, bmp)
     }
+}
+
+private object ChatScrollMemory {
+    var anchorKey: String? = null
+    var anchorOffset: Int = 0
+    var wasAtBottom: Boolean = true
+    var lastSeenNewestMsgId: String? = null
 }
 
 private sealed interface ChatTimelineItem {
@@ -270,6 +278,7 @@ fun ChatScreen(
             }
         }
     }
+    val reversedTimeline = remember(timelineItems) { timelineItems.asReversed() }
 
     val composerState = rememberTextFieldState()
     var composerText by remember { mutableStateOf("") }
@@ -396,31 +405,61 @@ fun ChatScreen(
     val latestPartnerName by rememberUpdatedState(profile.partnerName)
 
     val listState = rememberLazyListState()
-    val isNearBottom by remember(timelineItems.size) {
+    var hasPositionedInitial by remember { mutableStateOf(false) }
+    val typingOffset = if (partnerTyping) 1 else 0
+    val isNearBottom by remember {
         derivedStateOf {
-            if (timelineItems.isEmpty()) true
-            else {
-                val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-                lastVisible >= timelineItems.lastIndex - 1
-            }
+            listState.firstVisibleItemIndex <= 1
         }
     }
 
-    // Auto-scroll on open or when near bottom / user sends a message; if scrolled up when partner texts, light up the Jump-to-Latest button!
-    LaunchedEffect(timelineItems.size, messages.lastOrNull()?.id) {
+    fun reversedListIndexForMessageId(targetId: String): Int {
+        val idx = reversedTimeline.indexOfFirst { it is ChatTimelineItem.Bubble && it.message.id == targetId }
+        return if (idx < 0) -1 else idx + typingOffset
+    }
+
+    // Persist exact scroll position while user reads history so re-entering Chat resumes right where they left off
+    LaunchedEffect(listState, reversedTimeline, messages.lastOrNull()?.id, partnerTyping) {
+        snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
+            .collect { (firstIdx, firstOff) ->
+                if (!hasPositionedInitial || reversedTimeline.isEmpty()) return@collect
+                val offset = if (partnerTyping) 1 else 0
+                val atBottom = firstIdx <= offset && firstOff <= 48
+                ChatScrollMemory.wasAtBottom = atBottom
+                ChatScrollMemory.anchorKey = reversedTimeline.getOrNull((firstIdx - offset).coerceAtLeast(0))?.stableKey
+                ChatScrollMemory.anchorOffset = firstOff
+                ChatScrollMemory.lastSeenNewestMsgId = messages.lastOrNull()?.id
+            }
+    }
+
+    // Open at latest message (index 0 in reverseLayout) or restore saved reading position if unchanged
+    LaunchedEffect(reversedTimeline.size, messages.lastOrNull()?.id) {
         val newest = messages.lastOrNull() ?: return@LaunchedEffect
         val isFirstLoad = lastObservedMsgId == null
         val isNewMessage = lastObservedMsgId != newest.id
         lastObservedMsgId = newest.id
 
         if (isFirstLoad) {
-            listState.scrollToItem(timelineItems.lastIndex)
-            unreadWhileScrolledUp = 0
-            repository.markChatReadUpTo(newest.createdAtEpochMs)
+            val canRestore = !ChatScrollMemory.wasAtBottom &&
+                ChatScrollMemory.anchorKey != null &&
+                ChatScrollMemory.lastSeenNewestMsgId == newest.id
+            val restoredIdx = if (canRestore) {
+                reversedTimeline.indexOfFirst { it.stableKey == ChatScrollMemory.anchorKey }
+            } else -1
+            if (restoredIdx >= 0) {
+                listState.scrollToItem(restoredIdx + (if (partnerTyping) 1 else 0), ChatScrollMemory.anchorOffset)
+            } else {
+                listState.scrollToItem(0, 0)
+                unreadWhileScrolledUp = 0
+                ChatScrollMemory.wasAtBottom = true
+                repository.markChatReadUpTo(newest.createdAtEpochMs)
+            }
+            hasPositionedInitial = true
         } else if (isNewMessage) {
             if (isNearBottom || newest.isFromMe) {
-                listState.animateScrollToItem(timelineItems.lastIndex)
+                listState.animateScrollToItem(0)
                 unreadWhileScrolledUp = 0
+                ChatScrollMemory.wasAtBottom = true
                 repository.markChatReadUpTo(newest.createdAtEpochMs)
             } else {
                 unreadWhileScrolledUp += 1
@@ -766,21 +805,21 @@ fun ChatScreen(
                         enter = expandVertically(tween(180)) + fadeIn(tween(150)),
                         exit = shrinkVertically(tween(150)) + fadeOut(tween(120)),
                     ) {
-                        val searchMatches = remember(searchQuery, timelineItems) {
+                        val searchMatches = remember(searchQuery, reversedTimeline) {
                             val q = searchQuery.trim()
                             if (q.isBlank()) emptyList()
-                            else timelineItems.mapIndexedNotNull { idx, entry ->
+                            else reversedTimeline.mapIndexedNotNull { idx, entry ->
                                 if (entry is ChatTimelineItem.Bubble && entry.message.bodyText.contains(q, ignoreCase = true)) {
                                     idx to entry.message.id
                                 } else null
-                            }.reversed()
+                            }
                         }
                         val clampedIdx = if (searchMatches.isEmpty()) 0 else searchMatchCursor.coerceIn(0, searchMatches.lastIndex)
-                        LaunchedEffect(searchMatches.size, clampedIdx, searchQuery) {
+                        LaunchedEffect(searchMatches.size, clampedIdx, searchQuery, partnerTyping) {
                             val hit = searchMatches.getOrNull(clampedIdx)
                             if (hit != null) {
                                 highlightedMessageId = hit.second
-                                listState.animateScrollToItem(hit.first)
+                                listState.animateScrollToItem(hit.first + typingOffset)
                             }
                         }
                         Row(
@@ -960,6 +999,7 @@ fun ChatScreen(
                     } else {
                         LazyColumn(
                             state = listState,
+                            reverseLayout = true,
                             modifier = Modifier
                                 .fillMaxSize()
                                 .let { m ->
@@ -978,7 +1018,15 @@ fun ChatScreen(
                             ),
                             verticalArrangement = Arrangement.spacedBy(LoveSpacing.Space75, Alignment.Bottom),
                         ) {
-                            items(timelineItems, key = { it.stableKey }) { entry ->
+                            if (partnerTyping) {
+                                item(key = "partner_typing_indicator") {
+                                    PartnerTypingHeartsBubble(
+                                        partnerName = profile.partnerName,
+                                        partnerAvatarBmp = partnerBmp,
+                                    )
+                                }
+                            }
+                            items(reversedTimeline, key = { it.stableKey }) { entry ->
                                 when (entry) {
                                     is ChatTimelineItem.DayDivider -> {
                                         ChatDayDividerPill(label = entry.label)
@@ -1113,9 +1161,7 @@ fun ChatScreen(
                                             },
                                             onCallBack = { callType -> repository.startCall(callType) },
                                             onJumpToMessage = { targetId ->
-                                                val targetIdx = timelineItems.indexOfFirst {
-                                                    it is ChatTimelineItem.Bubble && it.message.id == targetId
-                                                }
+                                                val targetIdx = reversedListIndexForMessageId(targetId)
                                                 if (targetIdx >= 0) {
                                                     highlightedMessageId = targetId
                                                     scope.launch { listState.animateScrollToItem(targetIdx) }
@@ -1133,14 +1179,6 @@ fun ChatScreen(
                                             },
                                         )
                                     }
-                                }
-                            }
-                            if (partnerTyping) {
-                                item(key = "partner_typing_indicator") {
-                                    PartnerTypingHeartsBubble(
-                                        partnerName = profile.partnerName,
-                                        partnerAvatarBmp = partnerBmp,
-                                    )
                                 }
                             }
                         }
@@ -1192,8 +1230,8 @@ fun ChatScreen(
                                                 tapFeedback()
                                                 unreadWhileScrolledUp = 0
                                                 scope.launch {
-                                                    if (timelineItems.isNotEmpty()) {
-                                                        listState.animateScrollToItem(timelineItems.lastIndex)
+                                                    if (reversedTimeline.isNotEmpty()) {
+                                                        listState.animateScrollToItem(0)
                                                     }
                                                     messages.lastOrNull()?.let { repository.markChatReadUpTo(it.createdAtEpochMs) }
                                                 }
@@ -1227,8 +1265,8 @@ fun ChatScreen(
                                                 tapFeedback()
                                                 unreadWhileScrolledUp = 0
                                                 scope.launch {
-                                                    if (timelineItems.isNotEmpty()) {
-                                                        listState.animateScrollToItem(timelineItems.lastIndex)
+                                                    if (reversedTimeline.isNotEmpty()) {
+                                                        listState.animateScrollToItem(0)
                                                     }
                                                     messages.lastOrNull()?.let { repository.markChatReadUpTo(it.createdAtEpochMs) }
                                                 }
@@ -1926,9 +1964,7 @@ fun ChatScreen(
                         }
                     },
                     onJumpToMessage = { targetId ->
-                        val targetIdx = timelineItems.indexOfFirst {
-                            it is ChatTimelineItem.Bubble && it.message.id == targetId
-                        }
+                        val targetIdx = reversedListIndexForMessageId(targetId)
                         if (targetIdx >= 0) {
                             highlightedMessageId = targetId
                             scope.launch { listState.animateScrollToItem(targetIdx) }

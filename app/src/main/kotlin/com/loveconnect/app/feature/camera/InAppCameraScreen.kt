@@ -398,6 +398,7 @@ fun InAppCameraScreen(
                             )
                         }
                         runCatching { file.delete() }
+                        runCatching { previewingVideo.delete() }
                         recordedVideoFile = null
                         repository.showTopToast(if (toChat) "Video sent to ${profile.partnerName}" else "Video saved to Vault")
                         onDone()

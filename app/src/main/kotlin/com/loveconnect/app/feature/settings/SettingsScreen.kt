@@ -66,6 +66,7 @@ import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -485,12 +486,47 @@ fun SettingsScreen(
                         LoveIcon(iconRes = LoveIcons.ArrowLeft, contentDescription = "Back")
                     }
                     Spacer(modifier = Modifier.width(LoveSpacing.Space100))
-                    Text(text = activeModule.title, style = LoveTheme.type.heading5, color = colors.textPrimary, maxLines = 1)
+                    Text(
+                        text = activeModule.title,
+                        style = LoveTheme.type.heading5,
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
 
-                if (activeModule != SettingsModule.HUB && activeModule != SettingsModule.APP_UPDATES) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (editingModule) {
+                if (activeModule != SettingsModule.HUB && activeModule != SettingsModule.APP_UPDATES && !editingModule) {
+                    LoveStatusPill(
+                        label = "Edit",
+                        iconRes = LoveIcons.Sparkle,
+                        tone = colors.textAccent,
+                        modifier = Modifier.clickable {
+                            tapFeedback()
+                            editingModule = true
+                        },
+                    )
+                }
+            }
+
+            if (activeModule != SettingsModule.HUB && activeModule != SettingsModule.APP_UPDATES) {
+                if (editingModule) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(LoveRadius.R12))
+                            .background(colors.surfaceAccentSubtle)
+                            .border(1.dp, colors.borderAction, RoundedCornerShape(LoveRadius.R12))
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                    ) {
+                        Text(
+                            text = "Editing",
+                            style = LoveTheme.type.title4,
+                            color = colors.textAccent,
+                            maxLines = 1,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                             LoveStatusPill(
                                 label = "Cancel",
                                 iconRes = LoveIcons.Close,
@@ -618,43 +654,23 @@ fun SettingsScreen(
                                     }
                                 },
                             )
-                        } else {
-                            LoveStatusPill(
-                                label = "Edit",
-                                iconRes = LoveIcons.Sparkle,
-                                tone = colors.textAccent,
-                                modifier = Modifier.clickable {
-                                    tapFeedback()
-                                    editingModule = true
-                                },
-                            )
                         }
                     }
-                }
-            }
-
-            if (activeModule != SettingsModule.HUB && activeModule != SettingsModule.APP_UPDATES) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(LoveRadius.R12))
-                        .background(if (editingModule) colors.surfaceAccentSubtle else colors.surfaceSecondary)
-                        .border(
-                            1.dp,
-                            if (editingModule) colors.borderAction else colors.borderSubtle,
-                            RoundedCornerShape(LoveRadius.R12),
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(LoveRadius.R12))
+                            .background(colors.surfaceSecondary)
+                            .border(1.dp, colors.borderSubtle, RoundedCornerShape(LoveRadius.R12))
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                    ) {
+                        Text(
+                            text = "View mode · Tap Edit above to make changes",
+                            style = LoveTheme.type.caption4,
+                            color = colors.textSecondary,
                         )
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                ) {
-                    Text(
-                        text = if (editingModule) {
-                            "Editing ${activeModule.title} · Tap Save to apply or Cancel to discard"
-                        } else {
-                            "View mode · Tap Edit above to make changes"
-                        },
-                        style = LoveTheme.type.caption4,
-                        color = if (editingModule) colors.textAccent else colors.textSecondary,
-                    )
+                    }
                 }
             }
 

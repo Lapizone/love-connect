@@ -32,7 +32,9 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -45,11 +47,15 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.loveconnect.app.data.GardenAssetRepository
 import com.loveconnect.app.data.LoveRepository
 import com.loveconnect.app.util.CalendarAuthResult
 import com.loveconnect.app.util.GoogleCalendarAuthHelper
+import com.loveconnect.app.util.PermissionSettingsHelper
 import com.loveconnect.app.widget.LovePictureWidget
 import com.loveconnect.core.database.prefs.CoupleProfilePrefs
 import com.loveconnect.core.designsystem.components.LocalLoveTapFeedback
@@ -465,10 +471,27 @@ internal fun PriorityNotificationsHubCard(
     val notifMgr = remember { context.getSystemService(NotificationManager::class.java) }
     val alarmMgr = remember { context.getSystemService(AlarmManager::class.java) }
     val powerMgr = remember { context.getSystemService(PowerManager::class.java) }
+    var refreshTick by remember { mutableIntStateOf(0) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val obs = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                refreshTick++
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
 
-    val canFullScreen = Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE || (notifMgr?.canUseFullScreenIntent() == true)
-    val canExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || (alarmMgr?.canScheduleExactAlarms() == true)
-    val ignoringBattery = powerMgr?.isIgnoringBatteryOptimizations(context.packageName) == true
+    val canFullScreen = remember(refreshTick) {
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE || (notifMgr?.canUseFullScreenIntent() == true)
+    }
+    val canExact = remember(refreshTick) {
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.S || (alarmMgr?.canScheduleExactAlarms() == true)
+    }
+    val ignoringBattery = remember(refreshTick) {
+        powerMgr?.isIgnoringBatteryOptimizations(context.packageName) == true
+    }
 
     LoveCard(outerRadius = LoveRadius.R24, modifier = modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -490,14 +513,8 @@ internal fun PriorityNotificationsHubCard(
                 variant = if (canFullScreen) LoveButtonVariant.Secondary else LoveButtonVariant.Primary,
                 onClick = {
                     tapFeedback()
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                        runCatching {
-                            context.startActivity(
-                                Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT).apply {
-                                    data = Uri.parse("package:${context.packageName}")
-                                },
-                            )
-                        }
+                    if (!PermissionSettingsHelper.openFullScreenIntentSettings(context)) {
+                        repository.showTopToast("Open Android Settings -> Apps -> Love Connect -> Notifications", isError = true)
                     }
                 },
                 modifier = Modifier.fillMaxWidth(),
@@ -507,14 +524,8 @@ internal fun PriorityNotificationsHubCard(
                 variant = if (canExact) LoveButtonVariant.Secondary else LoveButtonVariant.Primary,
                 onClick = {
                     tapFeedback()
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        runCatching {
-                            context.startActivity(
-                                Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
-                                    data = Uri.parse("package:${context.packageName}")
-                                },
-                            )
-                        }
+                    if (!PermissionSettingsHelper.openExactAlarmSettings(context)) {
+                        repository.showTopToast("Open Android Settings -> Apps -> Love Connect -> Alarms", isError = true)
                     }
                 },
                 modifier = Modifier.fillMaxWidth(),
@@ -524,12 +535,8 @@ internal fun PriorityNotificationsHubCard(
                 variant = if (ignoringBattery) LoveButtonVariant.Secondary else LoveButtonVariant.Primary,
                 onClick = {
                     tapFeedback()
-                    runCatching {
-                        context.startActivity(
-                            Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                                data = Uri.parse("package:${context.packageName}")
-                            },
-                        )
+                    if (!PermissionSettingsHelper.openBatteryUnrestrictedSettings(context)) {
+                        repository.showTopToast("Open Android Settings -> Apps -> Love Connect -> Battery", isError = true)
                     }
                 },
                 modifier = Modifier.fillMaxWidth(),

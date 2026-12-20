@@ -55,6 +55,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -159,9 +160,40 @@ data class StickerOverlayItem(
 
 private enum class EditorToolMode {
     FILTERS,
+    ADJUST,
     DRAW,
     STICKERS,
     TEXT,
+}
+
+private enum class AdjustParam(val label: String) {
+    BRIGHTNESS("Bright"),
+    CONTRAST("Contrast"),
+    SATURATION("Sat"),
+    WARMTH("Warmth"),
+    VIGNETTE("Vignette"),
+}
+
+data class PhotoAdjustments(
+    val brightness: Float = 0f,     // -1f..1f
+    val contrast: Float = 0f,       // -0.5f..0.5f
+    val saturation: Float = 0f,     // -1f..1f
+    val warmth: Float = 0f,         // -1f..1f
+    val vignette: Float = 0f,       // 0f..1f
+    val rotationQuarterTurns: Int = 0,
+    val flipHorizontal: Boolean = false,
+) {
+    val hasColorChanges: Boolean
+        get() = kotlin.math.abs(brightness) > 0.005f ||
+            kotlin.math.abs(contrast) > 0.005f ||
+            kotlin.math.abs(saturation) > 0.005f ||
+            kotlin.math.abs(warmth) > 0.005f
+
+    val hasGeometryChanges: Boolean
+        get() = (rotationQuarterTurns % 4) != 0 || flipHorizontal
+
+    val isDefault: Boolean
+        get() = !hasColorChanges && vignette <= 0.01f && !hasGeometryChanges
 }
 
 /**
@@ -341,9 +373,50 @@ object PhotoFilterEngine {
         )
     }
 
-    fun composeColorFilter(preset: PhotoFilterPreset): ColorFilter? {
-        if (preset == PhotoFilterPreset.NORMAL) return null
-        return ColorFilter.colorMatrix(androidx.compose.ui.graphics.ColorMatrix(androidColorMatrix(preset).array))
+    fun buildAdjustmentColorMatrix(adj: PhotoAdjustments): ColorMatrix {
+        val m = ColorMatrix()
+        if (kotlin.math.abs(adj.saturation) > 0.005f) {
+            m.setSaturation((1f + adj.saturation).coerceIn(0f, 2f))
+        }
+        val c = (1f + adj.contrast).coerceIn(0.4f, 1.8f)
+        val cOffset = 128f * (1f - c)
+        val bOffset = adj.brightness * 120f
+        val wR = (1f + adj.warmth * 0.25f).coerceIn(0.65f, 1.35f)
+        val wB = (1f - adj.warmth * 0.25f).coerceIn(0.65f, 1.35f)
+        m.postConcat(
+            ColorMatrix(
+                floatArrayOf(
+                    c * wR, 0f, 0f, 0f, cOffset + bOffset,
+                    0f, c, 0f, 0f, cOffset + bOffset,
+                    0f, 0f, c * wB, 0f, cOffset + bOffset,
+                    0f, 0f, 0f, 1f, 0f,
+                ),
+            ),
+        )
+        return m
+    }
+
+    fun buildCombinedColorMatrix(preset: PhotoFilterPreset, adj: PhotoAdjustments): ColorMatrix {
+        val base = androidColorMatrix(preset)
+        if (adj.hasColorChanges) {
+            base.postConcat(buildAdjustmentColorMatrix(adj))
+        }
+        return base
+    }
+
+    fun composeColorFilter(preset: PhotoFilterPreset, adj: PhotoAdjustments = PhotoAdjustments()): ColorFilter? {
+        if (preset == PhotoFilterPreset.NORMAL && !adj.hasColorChanges) return null
+        return ColorFilter.colorMatrix(androidx.compose.ui.graphics.ColorMatrix(buildCombinedColorMatrix(preset, adj).array))
+    }
+
+    fun transformBitmap(source: Bitmap, adj: PhotoAdjustments): Bitmap {
+        val turns = ((adj.rotationQuarterTurns % 4) + 4) % 4
+        if (turns == 0 && !adj.flipHorizontal) return source
+        val matrix = android.graphics.Matrix().apply {
+            if (adj.flipHorizontal) postScale(-1f, 1f, source.width / 2f, source.height / 2f)
+            if (turns != 0) postRotate(turns * 90f)
+        }
+        return Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
     }
 
     fun livePreviewTintOverlay(preset: PhotoFilterPreset): Color = when (preset) {
@@ -503,63 +576,82 @@ object PhotoFilterEngine {
         textXFraction: Float = 0.5f,
         textYFraction: Float = 0.78f,
         textScale: Float = 1f,
+        adjustments: PhotoAdjustments = PhotoAdjustments(),
         maxDim: Int = 1440,
         quality: Int = 88,
     ): ByteArray = withContext(Dispatchers.Default) {
-        val scale = minOf(1f, maxDim.toFloat() / maxOf(source.width, source.height).coerceAtLeast(1))
-        val outW = (source.width * scale).roundToInt().coerceAtLeast(1)
-        val outH = (source.height * scale).roundToInt().coerceAtLeast(1)
-
-        val gpuBase = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            tryBakeGpuShaderBitmapApi33(source, filter, outW, outH)
-        } else null
-
-        val outBmp = gpuBase ?: Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+        val orientedSource = transformBitmap(source, adjustments)
+        val recycleOriented = orientedSource !== source
         try {
-            val canvas = Canvas(outBmp)
-            if (gpuBase == null) {
+            val scale = minOf(1f, maxDim.toFloat() / maxOf(orientedSource.width, orientedSource.height).coerceAtLeast(1))
+            val outW = (orientedSource.width * scale).roundToInt().coerceAtLeast(1)
+            val outH = (orientedSource.height * scale).roundToInt().coerceAtLeast(1)
+
+            val gpuBase = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                tryBakeGpuShaderBitmapApi33(orientedSource, filter, outW, outH)
+            } else null
+
+            val outBmp = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+            try {
+                val canvas = Canvas(outBmp)
                 val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-                if (filter != PhotoFilterPreset.NORMAL) {
-                    paint.colorFilter = ColorMatrixColorFilter(androidColorMatrix(filter))
+                if (gpuBase != null) {
+                    if (adjustments.hasColorChanges) {
+                        paint.colorFilter = ColorMatrixColorFilter(buildAdjustmentColorMatrix(adjustments))
+                    }
+                    canvas.drawBitmap(gpuBase, null, RectF(0f, 0f, outW.toFloat(), outH.toFloat()), paint)
+                    gpuBase.recycle()
+                } else {
+                    if (filter != PhotoFilterPreset.NORMAL || adjustments.hasColorChanges) {
+                        paint.colorFilter = ColorMatrixColorFilter(buildCombinedColorMatrix(filter, adjustments))
+                    }
+                    canvas.drawBitmap(orientedSource, null, RectF(0f, 0f, outW.toFloat(), outH.toFloat()), paint)
                 }
-                canvas.drawBitmap(source, null, RectF(0f, 0f, outW.toFloat(), outH.toFloat()), paint)
+
+                // 0) Adjustable vignette overlay
+                if (adjustments.vignette > 0.01f) {
+                    val alpha = (adjustments.vignette * 190f).toInt().coerceIn(0, 210)
+                    drawBakedVignette(canvas, outW.toFloat(), outH.toFloat(), android.graphics.Color.argb(alpha, 0, 0, 0))
+                }
+
+                // 1) Artistic photographic effect layers (Polaroid frame, Heart Bokeh, VHS overlay, 35mm light leak + grain, Starburst)
+                drawBakedFilterEffects(canvas, filter, outW.toFloat(), outH.toFloat())
+
+                // 2) Freehand Meta-Style Doodles (Marker, Neon 2-pass glow, Heart stamps, Sparkle stamps)
+                drawBakedDoodles(canvas, doodles, outW.toFloat(), outH.toFloat())
+
+                // 3) Multiple Stickers & Illustrated Couple Badges
+                drawBakedStickers(canvas, stickers, outW.toFloat(), outH.toFloat())
+
+                // 4) Styled Text Overlay (Pill / Neon / Typewriter / Classic)
+                val cleanText = overlayText.trim()
+                if (cleanText.isNotEmpty()) {
+                    drawBakedStyledText(
+                        canvas = canvas,
+                        text = cleanText,
+                        style = textStyleMode,
+                        font = textFont,
+                        colorArgb = textColorArgb,
+                        xFrac = textXFraction,
+                        yFrac = textYFraction,
+                        textScale = textScale,
+                        w = outW.toFloat(),
+                        h = outH.toFloat(),
+                    )
+                }
+
+                val baos = ByteArrayOutputStream()
+                outBmp.compress(Bitmap.CompressFormat.JPEG, quality, baos)
+                baos.toByteArray()
+            } finally {
+                outBmp.recycle()
             }
-
-            // 1) Artistic photographic effect layers (Polaroid frame, Heart Bokeh, VHS overlay, 35mm light leak + grain, Starburst)
-            drawBakedFilterEffects(canvas, filter, outW.toFloat(), outH.toFloat())
-
-            // 2) Freehand Meta-Style Doodles (Marker, Neon 2-pass glow, Heart stamps, Sparkle stamps)
-            drawBakedDoodles(canvas, doodles, outW.toFloat(), outH.toFloat())
-
-            // 3) Multiple Stickers & Illustrated Couple Badges
-            drawBakedStickers(canvas, stickers, outW.toFloat(), outH.toFloat())
-
-            // 4) Styled Text Overlay (Pill / Neon / Typewriter / Classic)
-            val cleanText = overlayText.trim()
-            if (cleanText.isNotEmpty()) {
-                drawBakedStyledText(
-                    canvas = canvas,
-                    text = cleanText,
-                    style = textStyleMode,
-                    font = textFont,
-                    colorArgb = textColorArgb,
-                    xFrac = textXFraction,
-                    yFrac = textYFraction,
-                    textScale = textScale,
-                    w = outW.toFloat(),
-                    h = outH.toFloat(),
-                )
-            }
-
-            val baos = ByteArrayOutputStream()
-            outBmp.compress(Bitmap.CompressFormat.JPEG, quality, baos)
-            baos.toByteArray()
         } finally {
-            outBmp.recycle()
+            if (recycleOriented) orientedSource.recycle()
         }
     }
 
-    private fun drawBakedFilterEffects(canvas: Canvas, filter: PhotoFilterPreset, w: Float, h: Float) {
+    internal fun drawBakedFilterEffects(canvas: Canvas, filter: PhotoFilterPreset, w: Float, h: Float) {
         val minD = minOf(w, h)
         when (filter) {
             PhotoFilterPreset.HEART_BOKEH -> {
@@ -677,7 +769,7 @@ object PhotoFilterEngine {
         }
     }
 
-    private fun drawBakedVignette(canvas: Canvas, w: Float, h: Float, edgeColor: Int) {
+    internal fun drawBakedVignette(canvas: Canvas, w: Float, h: Float, edgeColor: Int) {
         val vignette = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = RadialGradient(
                 w * 0.5f, h * 0.5f, maxOf(w, h) * 0.72f,
@@ -689,7 +781,7 @@ object PhotoFilterEngine {
         canvas.drawRect(0f, 0f, w, h, vignette)
     }
 
-    private fun drawBakedDoodles(canvas: Canvas, doodles: List<DoodleStroke>, w: Float, h: Float) {
+    internal fun drawBakedDoodles(canvas: Canvas, doodles: List<DoodleStroke>, w: Float, h: Float) {
         val minD = minOf(w, h)
         doodles.forEach { stroke ->
             if (stroke.points.isEmpty()) return@forEach
@@ -769,7 +861,7 @@ object PhotoFilterEngine {
         return p
     }
 
-    private fun drawBakedStickers(canvas: Canvas, stickers: List<StickerOverlayItem>, w: Float, h: Float) {
+    internal fun drawBakedStickers(canvas: Canvas, stickers: List<StickerOverlayItem>, w: Float, h: Float) {
         val minD = minOf(w, h)
         stickers.forEach { item ->
             val sx = w * item.xFrac.coerceIn(0.05f, 0.95f)
@@ -812,7 +904,7 @@ object PhotoFilterEngine {
         }
     }
 
-    private fun drawBakedStyledText(
+    internal fun drawBakedStyledText(
         canvas: Canvas,
         text: String,
         style: EditorTextStyleMode,
@@ -1026,7 +1118,7 @@ fun PhotoFilterArtisticOverlay(
     }
 }
 
-private fun DrawScope.drawComposeHeart(path: Path, center: Offset, r: Float, color: Color) {
+internal fun DrawScope.drawComposeHeart(path: Path, center: Offset, r: Float, color: Color) {
     val hx = center.x
     val hy = center.y
     path.reset()
@@ -1037,7 +1129,7 @@ private fun DrawScope.drawComposeHeart(path: Path, center: Offset, r: Float, col
     drawPath(path, color)
 }
 
-private fun DrawScope.drawComposeSparkle(path: Path, center: Offset, r: Float, color: Color) {
+internal fun DrawScope.drawComposeSparkle(path: Path, center: Offset, r: Float, color: Color) {
     path.reset()
     path.moveTo(center.x, center.y - r)
     path.quadraticTo(center.x, center.y, center.x + r, center.y)
@@ -1048,7 +1140,7 @@ private fun DrawScope.drawComposeSparkle(path: Path, center: Offset, r: Float, c
     drawPath(path, color)
 }
 
-private val STUDIO_COLORS = listOf(
+internal val STUDIO_COLORS = listOf(
     Color(0xFFFFFFFF),
     Color(0xFFFF6B9D),
     Color(0xFFFFD166),
@@ -1059,11 +1151,11 @@ private val STUDIO_COLORS = listOf(
     Color(0xFF1F1A1D),
 )
 
-private val EMOJI_STICKERS = listOf(
+internal val EMOJI_STICKERS = listOf(
     "❤️", "✨", "💋", "🎀", "🥹", "🌙", "🔥", "🌸", "🧸", "💍", "🥂", "💌", "🐶", "🍓",
 )
 
-private val COUPLE_BADGES = listOf(
+internal val COUPLE_BADGES = listOf(
     "DATE NIGHT" to 0xDDE85D82.toInt(),
     "MY FAVORITE" to 0xDD8C5AE8.toInt(),
     "MISS U ♥" to 0xDDE86B5D.toInt(),
@@ -1106,6 +1198,8 @@ fun PhotoEditorSurface(
 
     var activeTool by remember { mutableStateOf(EditorToolMode.FILTERS) }
     var selectedFilter by remember { mutableStateOf(initialFilter) }
+    var adjustments by remember { mutableStateOf(PhotoAdjustments()) }
+    var activeAdjustParam by remember { mutableStateOf(AdjustParam.BRIGHTNESS) }
 
     // Draw / Doodle state
     var brushType by remember { mutableStateOf(DoodleBrushType.NEON) }
@@ -1138,9 +1232,12 @@ fun PhotoEditorSurface(
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var stageSize by remember { mutableStateOf(IntSize(1, 1)) }
 
-    val imageBitmap = remember(sourceBitmap) { sourceBitmap.asImageBitmap() }
-    val imageAspect = remember(sourceBitmap) {
-        (sourceBitmap.width.toFloat() / sourceBitmap.height.coerceAtLeast(1).toFloat()).coerceIn(0.45f, 2.2f)
+    val orientedBitmap = remember(sourceBitmap, adjustments.rotationQuarterTurns, adjustments.flipHorizontal) {
+        PhotoFilterEngine.transformBitmap(sourceBitmap, adjustments)
+    }
+    val imageBitmap = remember(orientedBitmap) { orientedBitmap.asImageBitmap() }
+    val imageAspect = remember(orientedBitmap) {
+        (orientedBitmap.width.toFloat() / orientedBitmap.height.coerceAtLeast(1).toFloat()).coerceIn(0.45f, 2.2f)
     }
     val brushNormWidth = when (brushSizeLevel) {
         0 -> 0.008f
@@ -1179,6 +1276,13 @@ fun PhotoEditorSurface(
                     contentDescription = "Filters",
                     active = activeTool == EditorToolMode.FILTERS,
                     onClick = { tapFeedback(); activeTool = EditorToolMode.FILTERS },
+                )
+                EditorIconPill(
+                    iconRes = LoveIcons.Sliders,
+                    contentDescription = "Adjust & rotate",
+                    active = activeTool == EditorToolMode.ADJUST || !adjustments.isDefault,
+                    highlighted = activeTool == EditorToolMode.ADJUST,
+                    onClick = { tapFeedback(); activeTool = EditorToolMode.ADJUST },
                 )
                 EditorIconPill(
                     iconRes = LoveIcons.PaintBrush,
@@ -1231,10 +1335,13 @@ fun PhotoEditorSurface(
                 .fillMaxWidth()
                 .weight(1f),
         ) {
-            val gpuRenderEffect = remember(selectedFilter, stageSize) {
-                PhotoFilterEngine.composeRenderEffect(selectedFilter, stageSize.width.toFloat(), stageSize.height.toFloat())
+            val gpuRenderEffect = remember(selectedFilter, stageSize, adjustments.hasColorChanges) {
+                if (adjustments.hasColorChanges) null
+                else PhotoFilterEngine.composeRenderEffect(selectedFilter, stageSize.width.toFloat(), stageSize.height.toFloat())
             }
-            val fallbackColorFilter = if (gpuRenderEffect == null) PhotoFilterEngine.composeColorFilter(selectedFilter) else null
+            val fallbackColorFilter = if (gpuRenderEffect == null) {
+                PhotoFilterEngine.composeColorFilter(selectedFilter, adjustments)
+            } else null
 
             Box(
                 modifier = Modifier
@@ -1304,7 +1411,7 @@ fun PhotoEditorSurface(
                         }
                     },
             ) {
-                // 1) Base photo with real GPU RenderEffect / AGSL shader (or ColorMatrix fallback)
+                // 1) Base photo with real GPU RenderEffect / AGSL shader (or combined ColorMatrix fallback)
                 Image(
                     bitmap = imageBitmap,
                     contentDescription = "Edited photo",
@@ -1314,6 +1421,20 @@ fun PhotoEditorSurface(
                         .fillMaxSize()
                         .graphicsLayer { renderEffect = gpuRenderEffect },
                 )
+
+                // 1b) Live adjustable vignette overlay
+                if (adjustments.vignette > 0.01f) {
+                    ComposeCanvas(modifier = Modifier.fillMaxSize()) {
+                        val edgeAlpha = (adjustments.vignette * 0.75f).coerceIn(0f, 0.85f)
+                        drawRect(
+                            brush = Brush.radialGradient(
+                                colors = listOf(Color.Transparent, Color.Black.copy(alpha = edgeAlpha)),
+                                center = Offset(size.width / 2f, size.height / 2f),
+                                radius = maxOf(size.width, size.height) * 0.68f,
+                            ),
+                        )
+                    }
+                }
 
                 // 2) Live Artistic Filter Overlay (Heart Bokeh, Polaroid, VHS, 35mm, Starburst)
                 PhotoFilterArtisticOverlay(
@@ -1481,27 +1602,6 @@ fun PhotoEditorSurface(
                 // Helpful quick delete button if a sticker is selected
                 if (selectedStickerId != null && activeTool != EditorToolMode.DRAW) {
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    ) {
-                        EditorTextFont.entries.forEach { fontOpt ->
-                            val sel = textFont == fontOpt
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(LoveRadius.Full))
-                                    .background(if (sel) colors.actionPrimary else colors.surfaceSecondary)
-                                    .clickable { tapFeedback(); textFont = fontOpt }
-                                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                            ) {
-                                Text(
-                                    text = fontOpt.label,
-                                    style = LoveTheme.type.caption5,
-                                    color = if (sel) colors.textOnAction else colors.textPrimary,
-                                )
-                            }
-                        }
-                    }
-                    Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                         modifier = Modifier
@@ -1557,7 +1657,14 @@ fun PhotoEditorSurface(
                     }
                 }
             }
-            EditorToolMode.DRAW -> {
+            EditorToolMode.ADJUST -> {
+                val (currentVal, valueRange, displayLabel) = when (activeAdjustParam) {
+                    AdjustParam.BRIGHTNESS -> Triple(adjustments.brightness, -1f..1f, "${(adjustments.brightness * 100).toInt()}%")
+                    AdjustParam.CONTRAST -> Triple(adjustments.contrast, -0.5f..0.5f, "${(adjustments.contrast * 200).toInt()}%")
+                    AdjustParam.SATURATION -> Triple(adjustments.saturation, -1f..1f, "${(adjustments.saturation * 100).toInt()}%")
+                    AdjustParam.WARMTH -> Triple(adjustments.warmth, -1f..1f, "${(adjustments.warmth * 100).toInt()}%")
+                    AdjustParam.VIGNETTE -> Triple(adjustments.vignette, 0f..1f, "${(adjustments.vignette * 100).toInt()}%")
+                }
                 Column(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier
@@ -1568,26 +1675,102 @@ fun PhotoEditorSurface(
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                 ) {
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
                     ) {
-                        EditorTextFont.entries.forEach { fontOpt ->
-                            val sel = textFont == fontOpt
+                        AdjustParam.entries.forEach { param ->
+                            val sel = activeAdjustParam == param
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(LoveRadius.Full))
                                     .background(if (sel) colors.actionPrimary else colors.surfaceSecondary)
-                                    .clickable { tapFeedback(); textFont = fontOpt }
-                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    .clickable { tapFeedback(); activeAdjustParam = param }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
                             ) {
                                 Text(
-                                    text = fontOpt.label,
+                                    text = param.label,
                                     style = LoveTheme.type.caption5,
                                     color = if (sel) colors.textOnAction else colors.textPrimary,
                                 )
                             }
                         }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(LoveRadius.Full))
+                                .background(colors.surfaceSecondary)
+                                .border(1.dp, colors.borderPrimary, RoundedCornerShape(LoveRadius.Full))
+                                .clickable {
+                                    tapFeedback()
+                                    adjustments = adjustments.copy(rotationQuarterTurns = (adjustments.rotationQuarterTurns + 1) % 4)
+                                }
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                        ) {
+                            Text("Rotate", style = LoveTheme.type.caption5, color = colors.textPrimary)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(LoveRadius.Full))
+                                .background(if (adjustments.flipHorizontal) colors.surfaceAccentSubtle else colors.surfaceSecondary)
+                                .border(1.dp, if (adjustments.flipHorizontal) colors.borderAction else colors.borderPrimary, RoundedCornerShape(LoveRadius.Full))
+                                .clickable {
+                                    tapFeedback()
+                                    adjustments = adjustments.copy(flipHorizontal = !adjustments.flipHorizontal)
+                                }
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                        ) {
+                            Text("Flip", style = LoveTheme.type.caption5, color = colors.textPrimary)
+                        }
+                        if (!adjustments.isDefault) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(LoveRadius.Full))
+                                    .background(colors.surfaceSecondary)
+                                    .clickable { tapFeedback(); adjustments = PhotoAdjustments() }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                            ) {
+                                Text("Reset", style = LoveTheme.type.caption5, color = colors.error)
+                            }
+                        }
                     }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Slider(
+                            value = currentVal,
+                            valueRange = valueRange,
+                            onValueChange = { next ->
+                                adjustments = when (activeAdjustParam) {
+                                    AdjustParam.BRIGHTNESS -> adjustments.copy(brightness = next)
+                                    AdjustParam.CONTRAST -> adjustments.copy(contrast = next)
+                                    AdjustParam.SATURATION -> adjustments.copy(saturation = next)
+                                    AdjustParam.WARMTH -> adjustments.copy(warmth = next)
+                                    AdjustParam.VIGNETTE -> adjustments.copy(vignette = next)
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = displayLabel,
+                            style = LoveTheme.type.monoCaption,
+                            color = colors.textSecondary,
+                        )
+                    }
+                }
+            }
+            EditorToolMode.DRAW -> {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(LoveRadius.R16))
+                        .background(colors.surfacePrimary)
+                        .border(1.dp, colors.borderPrimary, RoundedCornerShape(LoveRadius.R16))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1634,27 +1817,6 @@ fun PhotoEditorSurface(
                                     }
                                     .padding(horizontal = 4.dp, vertical = 2.dp),
                             )
-                        }
-                    }
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    ) {
-                        EditorTextFont.entries.forEach { fontOpt ->
-                            val sel = textFont == fontOpt
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(LoveRadius.Full))
-                                    .background(if (sel) colors.actionPrimary else colors.surfaceSecondary)
-                                    .clickable { tapFeedback(); textFont = fontOpt }
-                                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                            ) {
-                                Text(
-                                    text = fontOpt.label,
-                                    style = LoveTheme.type.caption5,
-                                    color = if (sel) colors.textOnAction else colors.textPrimary,
-                                )
-                            }
                         }
                     }
                     Row(
@@ -1710,27 +1872,6 @@ fun PhotoEditorSurface(
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                 ) {
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    ) {
-                        EditorTextFont.entries.forEach { fontOpt ->
-                            val sel = textFont == fontOpt
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(LoveRadius.Full))
-                                    .background(if (sel) colors.actionPrimary else colors.surfaceSecondary)
-                                    .clickable { tapFeedback(); textFont = fontOpt }
-                                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                            ) {
-                                Text(
-                                    text = fontOpt.label,
-                                    style = LoveTheme.type.caption5,
-                                    color = if (sel) colors.textOnAction else colors.textPrimary,
-                                )
-                            }
-                        }
-                    }
-                    Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier
@@ -1760,27 +1901,6 @@ fun PhotoEditorSurface(
                                     .padding(horizontal = 10.dp, vertical = 5.dp),
                             ) {
                                 Text(text = label, style = LoveTheme.type.caption5, color = Color.White)
-                            }
-                        }
-                    }
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    ) {
-                        EditorTextFont.entries.forEach { fontOpt ->
-                            val sel = textFont == fontOpt
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(LoveRadius.Full))
-                                    .background(if (sel) colors.actionPrimary else colors.surfaceSecondary)
-                                    .clickable { tapFeedback(); textFont = fontOpt }
-                                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                            ) {
-                                Text(
-                                    text = fontOpt.label,
-                                    style = LoveTheme.type.caption5,
-                                    color = if (sel) colors.textOnAction else colors.textPrimary,
-                                )
                             }
                         }
                     }
@@ -1961,6 +2081,7 @@ fun PhotoEditorSurface(
                             textXFraction = textXFrac,
                             textYFraction = textYFrac,
                             textScale = textScale,
+                            adjustments = adjustments,
                         )
                         onConfirmSend(
                             jpeg,
@@ -1983,7 +2104,7 @@ fun PhotoEditorSurface(
     }
 }
 
-private fun buildComposePath(points: List<Pair<Float, Float>>, w: Float, h: Float): Path {
+internal fun buildComposePath(points: List<Pair<Float, Float>>, w: Float, h: Float): Path {
     val path = Path()
     val first = points.first()
     path.moveTo(first.first * w, first.second * h)

@@ -1153,10 +1153,9 @@ fun HealthScreen(
                 scope.launch { repository.resetPillPackIntakes(startIso) }
             },
             onOpenFullScreenIntentSettings = {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                    runCatching {
-                        context.startActivity(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT))
-                    }
+                val opened = com.loveconnect.app.util.PermissionSettingsHelper.openFullScreenIntentSettings(context)
+                if (!opened) {
+                    repository.showTopToast("Open Android Settings -> Apps -> Love Connect -> Notifications", isError = true)
                 }
             },
         )
