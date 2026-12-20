@@ -87,4 +87,20 @@ class HapticsEngine(private val context: Context) {
             v.vibrate(effect)
         }
     }
+
+    fun error() {
+        if (!enabled) return
+        val v = vibrator() ?: return
+        if (!v.hasVibrator()) return
+        runCatching {
+            val timings = longArrayOf(0L, 35L, 50L, 45L)
+            val amps = intArrayOf(0, 220, 0, 255)
+            val effect = if (v.hasAmplitudeControl()) {
+                VibrationEffect.createWaveform(timings, amps, -1)
+            } else {
+                VibrationEffect.createWaveform(timings, -1)
+            }
+            v.vibrate(effect)
+        }
+    }
 }

@@ -88,6 +88,23 @@ data class CoupleProfilePrefs(
     val lastCloudBackupEpochMs: Long = 0L,
     val dailyAutoBackupEnabled: Boolean = true,
     val backupWifiOnly: Boolean = false,
+    val gardenStyle: String = "VECTOR",
+    val gardenThemeId: String = "theme_01_storybook_pond",
+    val widget4x2Style: String = "VELVET_BANNER",
+    val widgetShowDays: Boolean = true,
+    val widgetShowMonthsary: Boolean = true,
+    val widgetShowMood: Boolean = true,
+    val widgetShowStreak: Boolean = true,
+    val widgetShowQuickActions: Boolean = true,
+    val widgetAccentHex: String = "",
+    val googleCalendarConnected: Boolean = false,
+    val lastGoogleCalendarSyncMs: Long = 0L,
+    val googleCalendarEventsJson: String = "[]",
+    val callNoiseCancellationLevel: Int = 2,
+    val callVoiceClarityEnabled: Boolean = true,
+    val callVoiceClarityBoost: Int = 60,
+    val callHdVideoEnabled: Boolean = true,
+    val callAutoFadeUi: Boolean = true,
 )
 
 class LovePreferencesRepository(
@@ -167,6 +184,23 @@ class LovePreferencesRepository(
         val LAST_CLOUD_BACKUP_MS = longPreferencesKey("last_cloud_backup_epoch_ms")
         val DAILY_AUTO_BACKUP = booleanPreferencesKey("daily_auto_backup_enabled")
         val BACKUP_WIFI_ONLY = booleanPreferencesKey("backup_wifi_only")
+        val GARDEN_STYLE = stringPreferencesKey("garden_style")
+        val GARDEN_THEME_ID = stringPreferencesKey("garden_theme_id")
+        val WIDGET_4X2_STYLE = stringPreferencesKey("widget_4x2_style")
+        val WIDGET_SHOW_DAYS = booleanPreferencesKey("widget_show_days")
+        val WIDGET_SHOW_MONTHSARY = booleanPreferencesKey("widget_show_monthsary")
+        val WIDGET_SHOW_MOOD = booleanPreferencesKey("widget_show_mood")
+        val WIDGET_SHOW_STREAK = booleanPreferencesKey("widget_show_streak")
+        val WIDGET_SHOW_QUICK_ACTIONS = booleanPreferencesKey("widget_show_quick_actions")
+        val WIDGET_ACCENT_HEX = stringPreferencesKey("widget_accent_hex")
+        val GCAL_CONNECTED = booleanPreferencesKey("gcal_connected")
+        val GCAL_LAST_SYNC_MS = longPreferencesKey("gcal_last_sync_ms")
+        val GCAL_EVENTS_JSON = stringPreferencesKey("gcal_events_json")
+        val CALL_NC_LEVEL = intPreferencesKey("call_nc_level")
+        val CALL_CLARITY_ENABLED = booleanPreferencesKey("call_clarity_enabled")
+        val CALL_CLARITY_BOOST = intPreferencesKey("call_clarity_boost")
+        val CALL_HD_VIDEO = booleanPreferencesKey("call_hd_video")
+        val CALL_AUTO_FADE_UI = booleanPreferencesKey("call_auto_fade_ui")
     }
 
     val themeSpecFlow: Flow<CustomThemeSpec> = context.lovePrefsDataStore.data.map { prefs ->
@@ -260,6 +294,23 @@ class LovePreferencesRepository(
             lastCloudBackupEpochMs = prefs[Keys.LAST_CLOUD_BACKUP_MS] ?: 0L,
             dailyAutoBackupEnabled = prefs[Keys.DAILY_AUTO_BACKUP] ?: true,
             backupWifiOnly = prefs[Keys.BACKUP_WIFI_ONLY] ?: false,
+            gardenStyle = prefs[Keys.GARDEN_STYLE] ?: "VECTOR",
+            gardenThemeId = prefs[Keys.GARDEN_THEME_ID] ?: "theme_01_storybook_pond",
+            widget4x2Style = prefs[Keys.WIDGET_4X2_STYLE] ?: "VELVET_BANNER",
+            widgetShowDays = prefs[Keys.WIDGET_SHOW_DAYS] ?: true,
+            widgetShowMonthsary = prefs[Keys.WIDGET_SHOW_MONTHSARY] ?: true,
+            widgetShowMood = prefs[Keys.WIDGET_SHOW_MOOD] ?: true,
+            widgetShowStreak = prefs[Keys.WIDGET_SHOW_STREAK] ?: true,
+            widgetShowQuickActions = prefs[Keys.WIDGET_SHOW_QUICK_ACTIONS] ?: true,
+            widgetAccentHex = prefs[Keys.WIDGET_ACCENT_HEX] ?: "",
+            googleCalendarConnected = prefs[Keys.GCAL_CONNECTED] ?: false,
+            lastGoogleCalendarSyncMs = prefs[Keys.GCAL_LAST_SYNC_MS] ?: 0L,
+            googleCalendarEventsJson = prefs[Keys.GCAL_EVENTS_JSON] ?: "[]",
+            callNoiseCancellationLevel = prefs[Keys.CALL_NC_LEVEL] ?: 2,
+            callVoiceClarityEnabled = prefs[Keys.CALL_CLARITY_ENABLED] ?: true,
+            callVoiceClarityBoost = prefs[Keys.CALL_CLARITY_BOOST] ?: 60,
+            callHdVideoEnabled = prefs[Keys.CALL_HD_VIDEO] ?: true,
+            callAutoFadeUi = prefs[Keys.CALL_AUTO_FADE_UI] ?: true,
         )
     }
 
@@ -351,6 +402,23 @@ class LovePreferencesRepository(
                 lastCloudBackupEpochMs = prefs[Keys.LAST_CLOUD_BACKUP_MS] ?: 0L,
                 dailyAutoBackupEnabled = prefs[Keys.DAILY_AUTO_BACKUP] ?: true,
                 backupWifiOnly = prefs[Keys.BACKUP_WIFI_ONLY] ?: false,
+                gardenStyle = prefs[Keys.GARDEN_STYLE] ?: "VECTOR",
+                gardenThemeId = prefs[Keys.GARDEN_THEME_ID] ?: "theme_01_storybook_pond",
+                widget4x2Style = prefs[Keys.WIDGET_4X2_STYLE] ?: "VELVET_BANNER",
+                widgetShowDays = prefs[Keys.WIDGET_SHOW_DAYS] ?: true,
+                widgetShowMonthsary = prefs[Keys.WIDGET_SHOW_MONTHSARY] ?: true,
+                widgetShowMood = prefs[Keys.WIDGET_SHOW_MOOD] ?: true,
+                widgetShowStreak = prefs[Keys.WIDGET_SHOW_STREAK] ?: true,
+                widgetShowQuickActions = prefs[Keys.WIDGET_SHOW_QUICK_ACTIONS] ?: true,
+                widgetAccentHex = prefs[Keys.WIDGET_ACCENT_HEX] ?: "",
+                googleCalendarConnected = prefs[Keys.GCAL_CONNECTED] ?: false,
+                lastGoogleCalendarSyncMs = prefs[Keys.GCAL_LAST_SYNC_MS] ?: 0L,
+                googleCalendarEventsJson = prefs[Keys.GCAL_EVENTS_JSON] ?: "[]",
+                callNoiseCancellationLevel = prefs[Keys.CALL_NC_LEVEL] ?: 2,
+                callVoiceClarityEnabled = prefs[Keys.CALL_CLARITY_ENABLED] ?: true,
+                callVoiceClarityBoost = prefs[Keys.CALL_CLARITY_BOOST] ?: 60,
+                callHdVideoEnabled = prefs[Keys.CALL_HD_VIDEO] ?: true,
+                callAutoFadeUi = prefs[Keys.CALL_AUTO_FADE_UI] ?: true,
             )
             val updated = transform(current)
             prefs[Keys.MY_NAME] = updated.myName
@@ -421,6 +489,23 @@ class LovePreferencesRepository(
             prefs[Keys.LAST_CLOUD_BACKUP_MS] = updated.lastCloudBackupEpochMs
             prefs[Keys.DAILY_AUTO_BACKUP] = updated.dailyAutoBackupEnabled
             prefs[Keys.BACKUP_WIFI_ONLY] = updated.backupWifiOnly
+            prefs[Keys.GARDEN_STYLE] = updated.gardenStyle
+            prefs[Keys.GARDEN_THEME_ID] = updated.gardenThemeId
+            prefs[Keys.WIDGET_4X2_STYLE] = updated.widget4x2Style
+            prefs[Keys.WIDGET_SHOW_DAYS] = updated.widgetShowDays
+            prefs[Keys.WIDGET_SHOW_MONTHSARY] = updated.widgetShowMonthsary
+            prefs[Keys.WIDGET_SHOW_MOOD] = updated.widgetShowMood
+            prefs[Keys.WIDGET_SHOW_STREAK] = updated.widgetShowStreak
+            prefs[Keys.WIDGET_SHOW_QUICK_ACTIONS] = updated.widgetShowQuickActions
+            prefs[Keys.WIDGET_ACCENT_HEX] = updated.widgetAccentHex
+            prefs[Keys.GCAL_CONNECTED] = updated.googleCalendarConnected
+            prefs[Keys.GCAL_LAST_SYNC_MS] = updated.lastGoogleCalendarSyncMs
+            prefs[Keys.GCAL_EVENTS_JSON] = updated.googleCalendarEventsJson
+            prefs[Keys.CALL_NC_LEVEL] = updated.callNoiseCancellationLevel
+            prefs[Keys.CALL_CLARITY_ENABLED] = updated.callVoiceClarityEnabled
+            prefs[Keys.CALL_CLARITY_BOOST] = updated.callVoiceClarityBoost
+            prefs[Keys.CALL_HD_VIDEO] = updated.callHdVideoEnabled
+            prefs[Keys.CALL_AUTO_FADE_UI] = updated.callAutoFadeUi
         }
     }
 }

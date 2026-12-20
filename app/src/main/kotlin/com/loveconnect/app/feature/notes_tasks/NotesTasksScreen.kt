@@ -41,6 +41,7 @@ import com.loveconnect.core.designsystem.components.LoveBackgroundCanvas
 import com.loveconnect.core.designsystem.components.LoveButton
 import com.loveconnect.core.designsystem.components.LoveButtonVariant
 import com.loveconnect.core.designsystem.components.LoveCard
+import com.loveconnect.core.designsystem.components.LoveConfirmDeleteDialog
 import com.loveconnect.core.designsystem.components.LoveDatePickerField
 import com.loveconnect.core.designsystem.components.LoveIcon
 import com.loveconnect.core.designsystem.components.LoveStatusPill
@@ -63,6 +64,7 @@ fun NotesTasksScreen(
     val scope = rememberCoroutineScope()
     val tapFeedback = LocalLoveTapFeedback.current
     val notes by repository.notesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    var pendingDeleteNoteId by remember { mutableStateOf<String?>(null) }
     val tasks by repository.tasksFlow.collectAsStateWithLifecycle(initialValue = emptyList())
 
     var activeTab by remember { mutableIntStateOf(0) }
@@ -261,7 +263,7 @@ fun NotesTasksScreen(
                                     .background(colors.surfaceSecondary)
                                     .clickable {
                                         tapFeedback()
-                                        scope.launch { repository.deleteNote(note.id) }
+                                        pendingDeleteNoteId = note.id
                                     },
                             ) {
                                 LoveIcon(
@@ -378,5 +380,17 @@ fun NotesTasksScreen(
                 }
             }
         }
+    }
+    val delNoteId = pendingDeleteNoteId
+    if (delNoteId != null) {
+        LoveConfirmDeleteDialog(
+            title = "Delete note?",
+            message = "This note will be removed for both of you.",
+            onConfirm = {
+                pendingDeleteNoteId = null
+                scope.launch { repository.deleteNote(delNoteId) }
+            },
+            onDismiss = { pendingDeleteNoteId = null },
+        )
     }
 }

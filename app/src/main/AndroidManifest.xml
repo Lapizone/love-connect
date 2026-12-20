@@ -89,6 +89,16 @@
             </intent-filter>
         </receiver>
 
+        <!-- Accept / Decline BroadcastReceiver for CallStyle Incoming Call Notifications -->
+        <receiver
+            android:name=".push.CallActionReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.loveconnect.app.ACTION_CALL_ACCEPT" />
+                <action android:name="com.loveconnect.app.ACTION_CALL_DECLINE" />
+            </intent-filter>
+        </receiver>
+
         <!-- Full-Screen Lockscreen Pill Alarm Activity (Dismiss / Snooze / Mark Taken) -->
         <activity
             android:name=".feature.health.PillAlarmActivity"

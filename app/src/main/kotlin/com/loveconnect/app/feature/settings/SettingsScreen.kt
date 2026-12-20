@@ -114,6 +114,7 @@ import java.util.Locale
 fun SettingsScreen(
     repository: LoveRepository,
     appUpdateManager: AppUpdateManager,
+    onOpenThemeStudio: () -> Unit = {},
     onBack: () -> Unit,
 ) {
     val colors = LoveTheme.colors
@@ -130,6 +131,7 @@ fun SettingsScreen(
     var isEditingProfile by remember { mutableStateOf(false) }
     var isBackingUpNow by remember { mutableStateOf(false) }
     var isRestoringNow by remember { mutableStateOf(false) }
+    var confirmClearCache by remember { mutableStateOf(false) }
     var storageUsage by remember { mutableStateOf(0L to 0L) }
     LaunchedEffect(vaultItems.size, profile.lastCloudBackupEpochMs) {
         storageUsage = withContext(Dispatchers.IO) { repository.calculateLocalStorageUsage() }
@@ -405,9 +407,12 @@ fun SettingsScreen(
                     .horizontalScroll(rememberScrollState()),
             ) {
                 listOf(
+                    "appearance" to "Themes",
                     "profile" to "Profile",
-                    "cloud" to "Cloud",
+                    "calls" to "Calls",
+                    "priority" to "Priority",
                     "audio" to "Audio",
+                    "cloud" to "Cloud",
                     "privacy" to "Privacy",
                     "storage" to "Storage",
                     "updates" to "Updates",
@@ -423,6 +428,34 @@ fun SettingsScreen(
                     )
                 }
             }
+
+            // 0. Appearance, Theme Studio, 12-Theme Living Garden & 4x2 Widget Customizer
+            AppearanceGardenAndWidgetSettingsCard(
+                repository = repository,
+                profile = profile,
+                onOpenThemeStudio = onOpenThemeStudio,
+                modifier = Modifier.onGloballyPositioned { sectionY["appearance"] = it.positionInParent().y.toInt() },
+            )
+
+            // 0b. Calls & Audio Studio (Krisp NC, Voice Clarity, 1080p HD, Auto-fade HUD)
+            CallsAudioStudioSettingsCard(
+                repository = repository,
+                profile = profile,
+                modifier = Modifier.onGloballyPositioned { sectionY["calls"] = it.positionInParent().y.toInt() },
+            )
+
+            // 0c. Android Priority Notifications Readiness Hub
+            PriorityNotificationsHubCard(
+                repository = repository,
+                profile = profile,
+                modifier = Modifier.onGloballyPositioned { sectionY["priority"] = it.positionInParent().y.toInt() },
+            )
+
+            // 0d. Google Calendar 2-Way Sync
+            GoogleCalendarSyncSettingsCard(
+                repository = repository,
+                profile = profile,
+            )
 
             // 1. Couple Profile & Live-Synced Portraits (View mode + inline Edit & Save!)
             LoveCard(
@@ -1115,15 +1148,25 @@ fun SettingsScreen(
                     text = "Clear temp cache",
                     leadingIcon = LoveIcons.Trash,
                     variant = LoveButtonVariant.Secondary,
-                    onClick = {
-                        scope.launch {
-                            val freed = withContext(Dispatchers.IO) { repository.clearTempCache() }
-                            storageUsage = withContext(Dispatchers.IO) { repository.calculateLocalStorageUsage() }
-                            repository.showTopToast("Cleared ${VaultStorageCalculator.formatBytes(freed)} temp cache")
-                        }
-                    },
+                    onClick = { confirmClearCache = true },
                     modifier = Modifier.fillMaxWidth(),
                 )
+                if (confirmClearCache) {
+                    com.loveconnect.core.designsystem.components.LoveConfirmDeleteDialog(
+                        title = "Clear temp cache?",
+                        message = "Temporary preview files will be removed. Your encrypted Vault and messages stay safe.",
+                        confirmLabel = "Clear",
+                        onConfirm = {
+                            confirmClearCache = false
+                            scope.launch {
+                                val freed = withContext(Dispatchers.IO) { repository.clearTempCache() }
+                                storageUsage = withContext(Dispatchers.IO) { repository.calculateLocalStorageUsage() }
+                                repository.showTopToast("Cleared ${VaultStorageCalculator.formatBytes(freed)} temp cache")
+                            }
+                        },
+                        onDismiss = { confirmClearCache = false },
+                    )
+                }
             }
 
             // 7. Automatic In-App Updates Card

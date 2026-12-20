@@ -104,6 +104,7 @@ internal fun ChatPartnerInfoSheet(
     vaultById: Map<String, VaultItemEntity> = emptyMap(),
     onOpenVault: () -> Unit,
     onOpenSearch: () -> Unit = {},
+    onViewFile: (VaultItemEntity, String) -> Unit = { _, _ -> },
     onDownloadFile: (VaultItemEntity, String) -> Unit = { _, _ -> },
     onJumpToMessage: (String) -> Unit,
     onUnpinMessage: (String) -> Unit,
@@ -266,16 +267,17 @@ internal fun ChatPartnerInfoSheet(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // Quick Actions: Private Vault + Search Messages
+            // Quick Actions: Private Vault + Search Messages (identical size & symmetry)
             Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier
-                        .weight(1.4f)
+                        .weight(1f)
+                        .height(58.dp)
                         .clip(RoundedCornerShape(LoveRadius.R16))
                         .background(colors.surfaceAccentSubtle)
                         .border(1.dp, colors.borderAction, RoundedCornerShape(LoveRadius.R16))
@@ -284,11 +286,11 @@ internal fun ChatPartnerInfoSheet(
                             onDismiss()
                             onOpenVault()
                         }
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                        .padding(horizontal = 12.dp),
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.weight(1f),
                     ) {
                         Box(
@@ -313,27 +315,44 @@ internal fun ChatPartnerInfoSheet(
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier
                         .weight(1f)
+                        .height(58.dp)
                         .clip(RoundedCornerShape(LoveRadius.R16))
                         .background(colors.surfaceSecondary)
-                        .border(1.dp, colors.borderSubtle, RoundedCornerShape(LoveRadius.R16))
+                        .border(1.dp, colors.borderPrimary, RoundedCornerShape(LoveRadius.R16))
                         .clickable {
                             tapFeedback()
                             onDismiss()
                             onOpenSearch()
                         }
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                        .padding(horizontal = 12.dp),
                 ) {
-                    LoveIcon(iconRes = LoveIcons.Search, contentDescription = "Search messages", tint = colors.textAccent, size = 18.dp)
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "Search",
-                        style = LoveTheme.type.title4,
-                        color = colors.textPrimary,
-                        maxLines = 1,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(LoveRadius.R12))
+                                .background(colors.surfacePrimary)
+                                .border(1.dp, colors.borderSubtle, RoundedCornerShape(LoveRadius.R12)),
+                        ) {
+                            LoveIcon(iconRes = LoveIcons.Search, contentDescription = null, tint = colors.textAccent, size = 18.dp)
+                        }
+                        Text(
+                            text = "Search",
+                            style = LoveTheme.type.title4,
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    LoveIcon(iconRes = LoveIcons.CaretRight, contentDescription = "Open Search", tint = colors.textSecondary, size = 16.dp)
                 }
             }
 
@@ -594,11 +613,27 @@ internal fun ChatPartnerInfoSheet(
                                     }
                                 }
                                 if (vItem != null) {
-                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
                                     Box(
                                         contentAlignment = Alignment.Center,
                                         modifier = Modifier
-                                            .size(36.dp)
+                                            .size(34.dp)
+                                            .clip(CircleShape)
+                                            .background(colors.surfacePrimary)
+                                            .border(1.dp, colors.borderAction, CircleShape)
+                                            .clickable {
+                                                tapFeedback()
+                                                onDismiss()
+                                                onViewFile(vItem, fileName)
+                                            },
+                                    ) {
+                                        LoveIcon(iconRes = LoveIcons.Eye, contentDescription = "View file", tint = colors.textAccent, size = 15.dp)
+                                    }
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(34.dp)
                                             .clip(CircleShape)
                                             .background(colors.actionPrimary)
                                             .clickable {
@@ -606,7 +641,7 @@ internal fun ChatPartnerInfoSheet(
                                                 onDownloadFile(vItem, fileName)
                                             },
                                     ) {
-                                        LoveIcon(iconRes = LoveIcons.Download, contentDescription = "Download file", tint = colors.textOnAction, size = 16.dp)
+                                        LoveIcon(iconRes = LoveIcons.Download, contentDescription = "Download file", tint = colors.textOnAction, size = 15.dp)
                                     }
                                 }
                             }

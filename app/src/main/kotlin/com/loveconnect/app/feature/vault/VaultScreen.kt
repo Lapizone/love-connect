@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -83,6 +84,7 @@ import com.loveconnect.core.designsystem.components.LoveBackgroundCanvas
 import com.loveconnect.core.designsystem.components.LoveButton
 import com.loveconnect.core.designsystem.components.LoveButtonVariant
 import com.loveconnect.core.designsystem.components.LoveCard
+import com.loveconnect.core.designsystem.components.LoveConfirmDeleteDialog
 import com.loveconnect.core.designsystem.components.LoveEmptyState
 import com.loveconnect.core.designsystem.components.LoveIcon
 import com.loveconnect.core.designsystem.components.LoveStatusPill
@@ -139,6 +141,9 @@ fun VaultScreen(
     var authErrorMsg by remember { mutableStateOf<String?>(null) }
     var authAttemptTrigger by remember { mutableStateOf(0) }
     var syncingPendingDrive by remember { mutableStateOf(false) }
+    var pendingDeleteVaultItem by remember { mutableStateOf<VaultItemEntity?>(null) }
+    var importProgressPct by remember { mutableStateOf<Float?>(null) }
+    var importStatusLabel by remember { mutableStateOf("") }
     val lifecycleOwner = LocalLifecycleOwner.current
 
     // Enforce FLAG_SECURE whenever Vault screen is open (blocks screenshots & Recents thumbnail leak)
@@ -194,8 +199,10 @@ fun VaultScreen(
     ) { uri ->
         if (uri != null) {
             scope.launch {
+                importProgressPct = 0.25f
+                importStatusLabel = "Encrypting & saving to Private gallery..."
                 runCatching {
-                    repository.importMediaToEncryptedVault(
+                    val saved = repository.importMediaToEncryptedVault(
                         sourceUri = uri,
                         scope = selectedScope,
                         albumName = when (selectedScope) {
@@ -204,10 +211,14 @@ fun VaultScreen(
                             VaultScope.FOR_PARTNER -> "For You"
                         },
                     )
+                    importProgressPct = 0.85f
+                    importStatusLabel = if (saved.driveFileId != null) "Synced to Cloud Drive" else "Saved locally"
                     repository.showTopToast("Saved privately · Hidden from device gallery")
                 }.onFailure {
                     repository.showTopToast("Import failed · Check media permissions", isError = true)
                 }
+                importProgressPct = null
+                importStatusLabel = ""
             }
         }
     }
@@ -434,22 +445,35 @@ fun VaultScreen(
                     }
                 },
                 onDelete = {
-                    val item = activeViewerItem!!
-                    scope.launch {
-                        repository.deleteVaultItem(item)
-                        activeViewerItem = null
-                        repository.showTopToast("Deleted from private gallery")
-                    }
+                    pendingDeleteVaultItem = activeViewerItem
                 },
             )
+            val confirmDel = pendingDeleteVaultItem
+            if (confirmDel != null) {
+                LoveConfirmDeleteDialog(
+                    title = "Delete from Private gallery?",
+                    message = "This will remove the item from both phones and your private Vault.",
+                    confirmLabel = "Delete",
+                    onConfirm = {
+                        pendingDeleteVaultItem = null
+                        scope.launch {
+                            repository.deleteVaultItem(confirmDel)
+                            activeViewerItem = null
+                            repository.showTopToast("Deleted from private gallery")
+                        }
+                    },
+                    onDismiss = { pendingDeleteVaultItem = null },
+                )
+            }
         } else {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .statusBarsPadding()
+                    .navigationBarsPadding()
                     .padding(horizontal = LoveSpacing.Space200)
-                    .padding(top = LoveSpacing.Space200, bottom = 104.dp),
-                verticalArrangement = Arrangement.spacedBy(LoveSpacing.Space200),
+                    .padding(top = LoveSpacing.Space200, bottom = LoveSpacing.Space100),
+                verticalArrangement = Arrangement.spacedBy(LoveSpacing.Space100),
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -681,6 +705,32 @@ fun VaultScreen(
                     }
                 }
 
+                if (importProgressPct != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(LoveRadius.R12))
+                            .background(colors.surfacePrimary)
+                            .border(1.dp, colors.borderAction, RoundedCornerShape(LoveRadius.R12))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                    ) {
+                        androidx.compose.material3.CircularProgressIndicator(
+                            progress = { importProgressPct ?: 0.5f },
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.5.dp,
+                            color = colors.actionPrimary,
+                        )
+                        Text(
+                            text = importStatusLabel.ifBlank { "Uploading..." },
+                            style = LoveTheme.type.caption3,
+                            color = colors.textPrimary,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+
                 if (filtered.isEmpty()) {
                     LoveEmptyState(
                         iconRes = LoveIcons.Images,
@@ -694,7 +744,8 @@ fun VaultScreen(
                             .weight(1f)
                             .fillMaxWidth()
                             .clip(gridShape)
-                            .border(1.dp, colors.borderPrimary.copy(alpha = 0.45f), gridShape),
+                            .background(colors.surfacePrimary.copy(alpha = 0.45f))
+                            .border(1.5.dp, colors.borderAction.copy(alpha = 0.78f), gridShape),
                     ) {
                         LazyVerticalGrid(
                             columns = GridCells.Fixed(gridColumns),

@@ -49,6 +49,7 @@ import com.loveconnect.core.designsystem.components.LoveBackgroundCanvas
 import com.loveconnect.core.designsystem.components.LoveButton
 import com.loveconnect.core.designsystem.components.LoveButtonVariant
 import com.loveconnect.core.designsystem.components.LoveCard
+import com.loveconnect.core.designsystem.components.LoveConfirmDeleteDialog
 import com.loveconnect.core.designsystem.components.LoveIcon
 import com.loveconnect.core.designsystem.components.LoveStatusPill
 import com.loveconnect.core.designsystem.icons.LoveIcons
@@ -82,6 +83,7 @@ fun ThemeStudioScreen(
     var chroma by remember(currentSpec.primarySeedHex) { mutableFloatStateOf(initialOklch.c.toFloat().coerceIn(0.03f, 0.16f)) }
     var hexInput by remember(currentSpec.primarySeedHex) { mutableStateOf(currentSpec.primarySeedHex) }
     var selectedSlot by remember { mutableStateOf(SurfaceSlot.GLOBAL) }
+    var confirmRemoveWallpaper by remember { mutableStateOf(false) }
 
     val activeWallpaper = currentSpec.wallpapers[selectedSlot] ?: SurfaceWallpaperConfig()
     val readability = OklchThemeCompiler.evaluateWallpaperReadability(activeWallpaper.scrimOpacity)
@@ -340,13 +342,7 @@ fun ThemeStudioScreen(
                         LoveButton(
                             text = "Remove",
                             variant = LoveButtonVariant.Secondary,
-                            onClick = {
-                                scope.launch {
-                                    val next = currentSpec.wallpapers.toMutableMap()
-                                    next.remove(selectedSlot)
-                                    repository.saveTheme(currentSpec.copy(wallpapers = next))
-                                }
-                            },
+                            onClick = { confirmRemoveWallpaper = true },
                         )
                     }
                 }
@@ -406,5 +402,21 @@ fun ThemeStudioScreen(
                 }
             }
         }
+    }
+    if (confirmRemoveWallpaper) {
+        LoveConfirmDeleteDialog(
+            title = "Remove wallpaper?",
+            message = "This will clear the custom wallpaper for ${selectedSlot.label}.",
+            confirmLabel = "Remove",
+            onConfirm = {
+                confirmRemoveWallpaper = false
+                scope.launch {
+                    val next = currentSpec.wallpapers.toMutableMap()
+                    next.remove(selectedSlot)
+                    repository.saveTheme(currentSpec.copy(wallpapers = next))
+                }
+            },
+            onDismiss = { confirmRemoveWallpaper = false },
+        )
     }
 }

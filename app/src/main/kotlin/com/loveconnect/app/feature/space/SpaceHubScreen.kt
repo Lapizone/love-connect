@@ -164,12 +164,12 @@ fun SpaceHubScreen(
                     modifier = Modifier.weight(1f),
                 )
                 SpaceBigIconCompactCard(
-                    icon = LoveIcons.Palette,
+                    icon = LoveIcons.Gear,
                     tone = colors.warning,
-                    title = "Theme studio",
-                    metric = "Synced",
-                    subtitle = "Colors & wallpapers",
-                    onClick = { onNavigate("theme_studio") },
+                    title = "Settings",
+                    metric = "Themes & more",
+                    subtitle = "Theme studio, garden & calls",
+                    onClick = { onNavigate("settings") },
                     modifier = Modifier.weight(1f),
                 )
             }

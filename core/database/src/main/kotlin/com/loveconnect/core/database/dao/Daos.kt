@@ -34,6 +34,9 @@ interface MessageDao {
     @Query("UPDATE messages SET viewedAtEpochMs = :viewedAt WHERE id = :id")
     suspend fun markViewed(id: String, viewedAt: Long)
 
+    @Query("UPDATE messages SET isSynced = 1 WHERE id = :id")
+    suspend fun markSynced(id: String)
+
     @Query("SELECT * FROM messages WHERE id = :id LIMIT 1")
     suspend fun getById(id: String): MessageEntity?
 
@@ -162,6 +165,9 @@ interface QuotesAndPokesDao {
 
     @Query("SELECT * FROM poke_history ORDER BY createdAtEpochMs DESC LIMIT 40")
     fun observePokes(): Flow<List<PokeHistoryEntity>>
+
+    @Query("SELECT COUNT(*) FROM poke_history")
+    fun observeTotalPokeCount(): Flow<Int>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertPoke(poke: PokeHistoryEntity)

@@ -1,0 +1,664 @@
+{
+  "format": "animated_svg",
+  "canvas": {
+    "width": 800,
+    "height": 360
+  },
+  "times_of_day": [
+    {
+      "id": "morning",
+      "label": "Morning (Dawn)"
+    },
+    {
+      "id": "noon",
+      "label": "Noon (Daylight)"
+    },
+    {
+      "id": "afternoon",
+      "label": "Afternoon (Golden Hour)"
+    },
+    {
+      "id": "night",
+      "label": "Night (Starlight)"
+    }
+  ],
+  "themes": [
+    {
+      "id": "theme_01_storybook_pond",
+      "name": "Storybook Pond",
+      "levels": [
+        {
+          "level": 1,
+          "title": "Quiet Pond Clearing",
+          "variants": {
+            "morning": "theme_01_storybook_pond/level_01_morning.svg",
+            "noon": "theme_01_storybook_pond/level_01_noon.svg",
+            "afternoon": "theme_01_storybook_pond/level_01_afternoon.svg",
+            "night": "theme_01_storybook_pond/level_01_night.svg"
+          }
+        },
+        {
+          "level": 2,
+          "title": "First Lily Pads & Reeds",
+          "variants": {
+            "morning": "theme_01_storybook_pond/level_02_morning.svg",
+            "noon": "theme_01_storybook_pond/level_02_noon.svg",
+            "afternoon": "theme_01_storybook_pond/level_02_afternoon.svg",
+            "night": "theme_01_storybook_pond/level_02_night.svg"
+          }
+        },
+        {
+          "level": 3,
+          "title": "Wildflower Banks",
+          "variants": {
+            "morning": "theme_01_storybook_pond/level_03_morning.svg",
+            "noon": "theme_01_storybook_pond/level_03_noon.svg",
+            "afternoon": "theme_01_storybook_pond/level_03_afternoon.svg",
+            "night": "theme_01_storybook_pond/level_03_night.svg"
+          }
+        },
+        {
+          "level": 4,
+          "title": "Stepping Stones & Lotus",
+          "variants": {
+            "morning": "theme_01_storybook_pond/level_04_morning.svg",
+            "noon": "theme_01_storybook_pond/level_04_noon.svg",
+            "afternoon": "theme_01_storybook_pond/level_04_afternoon.svg",
+            "night": "theme_01_storybook_pond/level_04_night.svg"
+          }
+        },
+        {
+          "level": 5,
+          "title": "Cozy Wooden Bridge",
+          "variants": {
+            "morning": "theme_01_storybook_pond/level_05_morning.svg",
+            "noon": "theme_01_storybook_pond/level_05_noon.svg",
+            "afternoon": "theme_01_storybook_pond/level_05_afternoon.svg",
+            "night": "theme_01_storybook_pond/level_05_night.svg"
+          }
+        },
+        {
+          "level": 6,
+          "title": "Starlight Tent",
+          "variants": {
+            "morning": "theme_01_storybook_pond/level_06_morning.svg",
+            "noon": "theme_01_storybook_pond/level_06_noon.svg",
+            "afternoon": "theme_01_storybook_pond/level_06_afternoon.svg",
+            "night": "theme_01_storybook_pond/level_06_night.svg"
+          }
+        },
+        {
+          "level": 7,
+          "title": "Fairy Lights & Butterflies",
+          "variants": {
+            "morning": "theme_01_storybook_pond/level_07_morning.svg",
+            "noon": "theme_01_storybook_pond/level_07_noon.svg",
+            "afternoon": "theme_01_storybook_pond/level_07_afternoon.svg",
+            "night": "theme_01_storybook_pond/level_07_night.svg"
+          }
+        },
+        {
+          "level": 8,
+          "title": "Pond Friends Arrive",
+          "variants": {
+            "morning": "theme_01_storybook_pond/level_08_morning.svg",
+            "noon": "theme_01_storybook_pond/level_08_noon.svg",
+            "afternoon": "theme_01_storybook_pond/level_08_afternoon.svg",
+            "night": "theme_01_storybook_pond/level_08_night.svg"
+          }
+        },
+        {
+          "level": 9,
+          "title": "Bunny Rowboat & Bridge Bear",
+          "variants": {
+            "morning": "theme_01_storybook_pond/level_09_morning.svg",
+            "noon": "theme_01_storybook_pond/level_09_noon.svg",
+            "afternoon": "theme_01_storybook_pond/level_09_afternoon.svg",
+            "night": "theme_01_storybook_pond/level_09_night.svg"
+          }
+        },
+        {
+          "level": 10,
+          "title": "Radiant Storybook Sanctuary",
+          "variants": {
+            "morning": "theme_01_storybook_pond/level_10_morning.svg",
+            "noon": "theme_01_storybook_pond/level_10_noon.svg",
+            "afternoon": "theme_01_storybook_pond/level_10_afternoon.svg",
+            "night": "theme_01_storybook_pond/level_10_night.svg"
+          }
+        }
+      ]
+    },
+    {
+      "id": "theme_02_sunlit_cottage_meadow",
+      "name": "Sunlit Cottage Meadow",
+      "levels": [
+        {
+          "level": 1,
+          "title": "Quiet Meadow Path",
+          "variants": {
+            "morning": "theme_02_sunlit_cottage_meadow/level_01_morning.svg",
+            "noon": "theme_02_sunlit_cottage_meadow/level_01_noon.svg",
+            "afternoon": "theme_02_sunlit_cottage_meadow/level_01_afternoon.svg",
+            "night": "theme_02_sunlit_cottage_meadow/level_01_night.svg"
+          }
+        },
+        {
+          "level": 2,
+          "title": "Mossy Border Stones",
+          "variants": {
+            "morning": "theme_02_sunlit_cottage_meadow/level_02_morning.svg",
+            "noon": "theme_02_sunlit_cottage_meadow/level_02_noon.svg",
+            "afternoon": "theme_02_sunlit_cottage_meadow/level_02_afternoon.svg",
+            "night": "theme_02_sunlit_cottage_meadow/level_02_night.svg"
+          }
+        },
+        {
+          "level": 3,
+          "title": "First Rose Bushes",
+          "variants": {
+            "morning": "theme_02_sunlit_cottage_meadow/level_03_morning.svg",
+            "noon": "theme_02_sunlit_cottage_meadow/level_03_noon.svg",
+            "afternoon": "theme_02_sunlit_cottage_meadow/level_03_afternoon.svg",
+            "night": "theme_02_sunlit_cottage_meadow/level_03_night.svg"
+          }
+        },
+        {
+          "level": 4,
+          "title": "Golden Foxglove Spires",
+          "variants": {
+            "morning": "theme_02_sunlit_cottage_meadow/level_04_morning.svg",
+            "noon": "theme_02_sunlit_cottage_meadow/level_04_noon.svg",
+            "afternoon": "theme_02_sunlit_cottage_meadow/level_04_afternoon.svg",
+            "night": "theme_02_sunlit_cottage_meadow/level_04_night.svg"
+          }
+        },
+        {
+          "level": 5,
+          "title": "Wrought-Iron Trellis",
+          "variants": {
+            "morning": "theme_02_sunlit_cottage_meadow/level_05_morning.svg",
+            "noon": "theme_02_sunlit_cottage_meadow/level_05_noon.svg",
+            "afternoon": "theme_02_sunlit_cottage_meadow/level_05_afternoon.svg",
+            "night": "theme_02_sunlit_cottage_meadow/level_05_night.svg"
+          }
+        },
+        {
+          "level": 6,
+          "title": "Lavender & Irises",
+          "variants": {
+            "morning": "theme_02_sunlit_cottage_meadow/level_06_morning.svg",
+            "noon": "theme_02_sunlit_cottage_meadow/level_06_noon.svg",
+            "afternoon": "theme_02_sunlit_cottage_meadow/level_06_afternoon.svg",
+            "night": "theme_02_sunlit_cottage_meadow/level_06_night.svg"
+          }
+        },
+        {
+          "level": 7,
+          "title": "Butterfly Meadow",
+          "variants": {
+            "morning": "theme_02_sunlit_cottage_meadow/level_07_morning.svg",
+            "noon": "theme_02_sunlit_cottage_meadow/level_07_noon.svg",
+            "afternoon": "theme_02_sunlit_cottage_meadow/level_07_afternoon.svg",
+            "night": "theme_02_sunlit_cottage_meadow/level_07_night.svg"
+          }
+        },
+        {
+          "level": 8,
+          "title": "Blooming Rose Arch",
+          "variants": {
+            "morning": "theme_02_sunlit_cottage_meadow/level_08_morning.svg",
+            "noon": "theme_02_sunlit_cottage_meadow/level_08_noon.svg",
+            "afternoon": "theme_02_sunlit_cottage_meadow/level_08_afternoon.svg",
+            "night": "theme_02_sunlit_cottage_meadow/level_08_night.svg"
+          }
+        },
+        {
+          "level": 9,
+          "title": "Sunlit Flower Parterre",
+          "variants": {
+            "morning": "theme_02_sunlit_cottage_meadow/level_09_morning.svg",
+            "noon": "theme_02_sunlit_cottage_meadow/level_09_noon.svg",
+            "afternoon": "theme_02_sunlit_cottage_meadow/level_09_afternoon.svg",
+            "night": "theme_02_sunlit_cottage_meadow/level_09_night.svg"
+          }
+        },
+        {
+          "level": 10,
+          "title": "Full Ghibli Cottage Garden",
+          "variants": {
+            "morning": "theme_02_sunlit_cottage_meadow/level_10_morning.svg",
+            "noon": "theme_02_sunlit_cottage_meadow/level_10_noon.svg",
+            "afternoon": "theme_02_sunlit_cottage_meadow/level_10_afternoon.svg",
+            "night": "theme_02_sunlit_cottage_meadow/level_10_night.svg"
+          }
+        }
+      ]
+    },
+    {
+      "id": "theme_03_twilight_fantasy_pavilion",
+      "name": "Twilight Fantasy Pavilion",
+      "levels": [
+        {
+          "level": 1,
+          "title": "Enchanted Clearing",
+          "variants": {
+            "morning": "theme_03_twilight_fantasy_pavilion/level_01_morning.svg",
+            "noon": "theme_03_twilight_fantasy_pavilion/level_01_noon.svg",
+            "afternoon": "theme_03_twilight_fantasy_pavilion/level_01_afternoon.svg",
+            "night": "theme_03_twilight_fantasy_pavilion/level_01_night.svg"
+          }
+        },
+        {
+          "level": 2,
+          "title": "Stepping Stone Trail",
+          "variants": {
+            "morning": "theme_03_twilight_fantasy_pavilion/level_02_morning.svg",
+            "noon": "theme_03_twilight_fantasy_pavilion/level_02_noon.svg",
+            "afternoon": "theme_03_twilight_fantasy_pavilion/level_02_afternoon.svg",
+            "night": "theme_03_twilight_fantasy_pavilion/level_02_night.svg"
+          }
+        },
+        {
+          "level": 3,
+          "title": "Pastel Hydrangea Mounds",
+          "variants": {
+            "morning": "theme_03_twilight_fantasy_pavilion/level_03_morning.svg",
+            "noon": "theme_03_twilight_fantasy_pavilion/level_03_noon.svg",
+            "afternoon": "theme_03_twilight_fantasy_pavilion/level_03_afternoon.svg",
+            "night": "theme_03_twilight_fantasy_pavilion/level_03_night.svg"
+          }
+        },
+        {
+          "level": 4,
+          "title": "Vintage Garden Lanterns",
+          "variants": {
+            "morning": "theme_03_twilight_fantasy_pavilion/level_04_morning.svg",
+            "noon": "theme_03_twilight_fantasy_pavilion/level_04_noon.svg",
+            "afternoon": "theme_03_twilight_fantasy_pavilion/level_04_afternoon.svg",
+            "night": "theme_03_twilight_fantasy_pavilion/level_04_night.svg"
+          }
+        },
+        {
+          "level": 5,
+          "title": "Moonlit Archway",
+          "variants": {
+            "morning": "theme_03_twilight_fantasy_pavilion/level_05_morning.svg",
+            "noon": "theme_03_twilight_fantasy_pavilion/level_05_noon.svg",
+            "afternoon": "theme_03_twilight_fantasy_pavilion/level_05_afternoon.svg",
+            "night": "theme_03_twilight_fantasy_pavilion/level_05_night.svg"
+          }
+        },
+        {
+          "level": 6,
+          "title": "Crystal Gazebo Pillars",
+          "variants": {
+            "morning": "theme_03_twilight_fantasy_pavilion/level_06_morning.svg",
+            "noon": "theme_03_twilight_fantasy_pavilion/level_06_noon.svg",
+            "afternoon": "theme_03_twilight_fantasy_pavilion/level_06_afternoon.svg",
+            "night": "theme_03_twilight_fantasy_pavilion/level_06_night.svg"
+          }
+        },
+        {
+          "level": 7,
+          "title": "Ornate Fantasy Pavilion",
+          "variants": {
+            "morning": "theme_03_twilight_fantasy_pavilion/level_07_morning.svg",
+            "noon": "theme_03_twilight_fantasy_pavilion/level_07_noon.svg",
+            "afternoon": "theme_03_twilight_fantasy_pavilion/level_07_afternoon.svg",
+            "night": "theme_03_twilight_fantasy_pavilion/level_07_night.svg"
+          }
+        },
+        {
+          "level": 8,
+          "title": "Blooming Wisteria Roof",
+          "variants": {
+            "morning": "theme_03_twilight_fantasy_pavilion/level_08_morning.svg",
+            "noon": "theme_03_twilight_fantasy_pavilion/level_08_noon.svg",
+            "afternoon": "theme_03_twilight_fantasy_pavilion/level_08_afternoon.svg",
+            "night": "theme_03_twilight_fantasy_pavilion/level_08_night.svg"
+          }
+        },
+        {
+          "level": 9,
+          "title": "Luminous Butterflies",
+          "variants": {
+            "morning": "theme_03_twilight_fantasy_pavilion/level_09_morning.svg",
+            "noon": "theme_03_twilight_fantasy_pavilion/level_09_noon.svg",
+            "afternoon": "theme_03_twilight_fantasy_pavilion/level_09_afternoon.svg",
+            "night": "theme_03_twilight_fantasy_pavilion/level_09_night.svg"
+          }
+        },
+        {
+          "level": 10,
+          "title": "Celestial Fairy Pavilion",
+          "variants": {
+            "morning": "theme_03_twilight_fantasy_pavilion/level_10_morning.svg",
+            "noon": "theme_03_twilight_fantasy_pavilion/level_10_noon.svg",
+            "afternoon": "theme_03_twilight_fantasy_pavilion/level_10_afternoon.svg",
+            "night": "theme_03_twilight_fantasy_pavilion/level_10_night.svg"
+          }
+        }
+      ]
+    },
+    {
+      "id": "theme_04_lantern_river",
+      "name": "Lantern River",
+      "levels": [
+        {
+          "level": 1,
+          "title": "Still Forest Stream",
+          "variants": {
+            "morning": "theme_04_lantern_river/level_01_morning.svg",
+            "noon": "theme_04_lantern_river/level_01_noon.svg",
+            "afternoon": "theme_04_lantern_river/level_01_afternoon.svg",
+            "night": "theme_04_lantern_river/level_01_night.svg"
+          }
+        },
+        {
+          "level": 2,
+          "title": "Mossy River Islets",
+          "variants": {
+            "morning": "theme_04_lantern_river/level_02_morning.svg",
+            "noon": "theme_04_lantern_river/level_02_noon.svg",
+            "afternoon": "theme_04_lantern_river/level_02_afternoon.svg",
+            "night": "theme_04_lantern_river/level_02_night.svg"
+          }
+        },
+        {
+          "level": 3,
+          "title": "Weeping Willow Banks",
+          "variants": {
+            "morning": "theme_04_lantern_river/level_03_morning.svg",
+            "noon": "theme_04_lantern_river/level_03_noon.svg",
+            "afternoon": "theme_04_lantern_river/level_03_afternoon.svg",
+            "night": "theme_04_lantern_river/level_03_night.svg"
+          }
+        },
+        {
+          "level": 4,
+          "title": "First Floating Lanterns",
+          "variants": {
+            "morning": "theme_04_lantern_river/level_04_morning.svg",
+            "noon": "theme_04_lantern_river/level_04_noon.svg",
+            "afternoon": "theme_04_lantern_river/level_04_afternoon.svg",
+            "night": "theme_04_lantern_river/level_04_night.svg"
+          }
+        },
+        {
+          "level": 5,
+          "title": "Graceful River Swans",
+          "variants": {
+            "morning": "theme_04_lantern_river/level_05_morning.svg",
+            "noon": "theme_04_lantern_river/level_05_noon.svg",
+            "afternoon": "theme_04_lantern_river/level_05_afternoon.svg",
+            "night": "theme_04_lantern_river/level_05_night.svg"
+          }
+        },
+        {
+          "level": 6,
+          "title": "Glowing Shoreline",
+          "variants": {
+            "morning": "theme_04_lantern_river/level_06_morning.svg",
+            "noon": "theme_04_lantern_river/level_06_noon.svg",
+            "afternoon": "theme_04_lantern_river/level_06_afternoon.svg",
+            "night": "theme_04_lantern_river/level_06_night.svg"
+          }
+        },
+        {
+          "level": 7,
+          "title": "Rising Sky Lanterns",
+          "variants": {
+            "morning": "theme_04_lantern_river/level_07_morning.svg",
+            "noon": "theme_04_lantern_river/level_07_noon.svg",
+            "afternoon": "theme_04_lantern_river/level_07_afternoon.svg",
+            "night": "theme_04_lantern_river/level_07_night.svg"
+          }
+        },
+        {
+          "level": 8,
+          "title": "Twin Lantern Isles",
+          "variants": {
+            "morning": "theme_04_lantern_river/level_08_morning.svg",
+            "noon": "theme_04_lantern_river/level_08_noon.svg",
+            "afternoon": "theme_04_lantern_river/level_08_afternoon.svg",
+            "night": "theme_04_lantern_river/level_08_night.svg"
+          }
+        },
+        {
+          "level": 9,
+          "title": "Shimmering Lantern Fleet",
+          "variants": {
+            "morning": "theme_04_lantern_river/level_09_morning.svg",
+            "noon": "theme_04_lantern_river/level_09_noon.svg",
+            "afternoon": "theme_04_lantern_river/level_09_afternoon.svg",
+            "night": "theme_04_lantern_river/level_09_night.svg"
+          }
+        },
+        {
+          "level": 10,
+          "title": "Grand Lantern Festival River",
+          "variants": {
+            "morning": "theme_04_lantern_river/level_10_morning.svg",
+            "noon": "theme_04_lantern_river/level_10_noon.svg",
+            "afternoon": "theme_04_lantern_river/level_10_afternoon.svg",
+            "night": "theme_04_lantern_river/level_10_night.svg"
+          }
+        }
+      ]
+    },
+    {
+      "id": "theme_05_botanical_bloom_hills",
+      "name": "Botanical Bloom Hills",
+      "levels": [
+        {
+          "level": 1,
+          "title": "Rolling Emerald Hills",
+          "variants": {
+            "morning": "theme_05_botanical_bloom_hills/level_01_morning.svg",
+            "noon": "theme_05_botanical_bloom_hills/level_01_noon.svg",
+            "afternoon": "theme_05_botanical_bloom_hills/level_01_afternoon.svg",
+            "night": "theme_05_botanical_bloom_hills/level_01_night.svg"
+          }
+        },
+        {
+          "level": 2,
+          "title": "Cypress Ridge & Meadow",
+          "variants": {
+            "morning": "theme_05_botanical_bloom_hills/level_02_morning.svg",
+            "noon": "theme_05_botanical_bloom_hills/level_02_noon.svg",
+            "afternoon": "theme_05_botanical_bloom_hills/level_02_afternoon.svg",
+            "night": "theme_05_botanical_bloom_hills/level_02_night.svg"
+          }
+        },
+        {
+          "level": 3,
+          "title": "Foreground Tulip Beds",
+          "variants": {
+            "morning": "theme_05_botanical_bloom_hills/level_03_morning.svg",
+            "noon": "theme_05_botanical_bloom_hills/level_03_noon.svg",
+            "afternoon": "theme_05_botanical_bloom_hills/level_03_afternoon.svg",
+            "night": "theme_05_botanical_bloom_hills/level_03_night.svg"
+          }
+        },
+        {
+          "level": 4,
+          "title": "Vibrant Dahlia Blooms",
+          "variants": {
+            "morning": "theme_05_botanical_bloom_hills/level_04_morning.svg",
+            "noon": "theme_05_botanical_bloom_hills/level_04_noon.svg",
+            "afternoon": "theme_05_botanical_bloom_hills/level_04_afternoon.svg",
+            "night": "theme_05_botanical_bloom_hills/level_04_night.svg"
+          }
+        },
+        {
+          "level": 5,
+          "title": "Pastel Hydrangea Terraces",
+          "variants": {
+            "morning": "theme_05_botanical_bloom_hills/level_05_morning.svg",
+            "noon": "theme_05_botanical_bloom_hills/level_05_noon.svg",
+            "afternoon": "theme_05_botanical_bloom_hills/level_05_afternoon.svg",
+            "night": "theme_05_botanical_bloom_hills/level_05_night.svg"
+          }
+        },
+        {
+          "level": 6,
+          "title": "Stone Garden Pergola",
+          "variants": {
+            "morning": "theme_05_botanical_bloom_hills/level_06_morning.svg",
+            "noon": "theme_05_botanical_bloom_hills/level_06_noon.svg",
+            "afternoon": "theme_05_botanical_bloom_hills/level_06_afternoon.svg",
+            "night": "theme_05_botanical_bloom_hills/level_06_night.svg"
+          }
+        },
+        {
+          "level": 7,
+          "title": "Carved Marble Fountain",
+          "variants": {
+            "morning": "theme_05_botanical_bloom_hills/level_07_morning.svg",
+            "noon": "theme_05_botanical_bloom_hills/level_07_noon.svg",
+            "afternoon": "theme_05_botanical_bloom_hills/level_07_afternoon.svg",
+            "night": "theme_05_botanical_bloom_hills/level_07_night.svg"
+          }
+        },
+        {
+          "level": 8,
+          "title": "Sunlit Floral Promenade",
+          "variants": {
+            "morning": "theme_05_botanical_bloom_hills/level_08_morning.svg",
+            "noon": "theme_05_botanical_bloom_hills/level_08_noon.svg",
+            "afternoon": "theme_05_botanical_bloom_hills/level_08_afternoon.svg",
+            "night": "theme_05_botanical_bloom_hills/level_08_night.svg"
+          }
+        },
+        {
+          "level": 9,
+          "title": "Butterfly Conservatory Hills",
+          "variants": {
+            "morning": "theme_05_botanical_bloom_hills/level_09_morning.svg",
+            "noon": "theme_05_botanical_bloom_hills/level_09_noon.svg",
+            "afternoon": "theme_05_botanical_bloom_hills/level_09_afternoon.svg",
+            "night": "theme_05_botanical_bloom_hills/level_09_night.svg"
+          }
+        },
+        {
+          "level": 10,
+          "title": "Royal Botanical Paradise",
+          "variants": {
+            "morning": "theme_05_botanical_bloom_hills/level_10_morning.svg",
+            "noon": "theme_05_botanical_bloom_hills/level_10_noon.svg",
+            "afternoon": "theme_05_botanical_bloom_hills/level_10_afternoon.svg",
+            "night": "theme_05_botanical_bloom_hills/level_10_night.svg"
+          }
+        }
+      ]
+    },
+    {
+      "id": "theme_06_dappled_backyard_sanctuary",
+      "name": "Dappled Backyard Sanctuary",
+      "levels": [
+        {
+          "level": 1,
+          "title": "Quiet Backyard Path",
+          "variants": {
+            "morning": "theme_06_dappled_backyard_sanctuary/level_01_morning.svg",
+            "noon": "theme_06_dappled_backyard_sanctuary/level_01_noon.svg",
+            "afternoon": "theme_06_dappled_backyard_sanctuary/level_01_afternoon.svg",
+            "night": "theme_06_dappled_backyard_sanctuary/level_01_night.svg"
+          }
+        },
+        {
+          "level": 2,
+          "title": "Overhanging Canopy Branch",
+          "variants": {
+            "morning": "theme_06_dappled_backyard_sanctuary/level_02_morning.svg",
+            "noon": "theme_06_dappled_backyard_sanctuary/level_02_noon.svg",
+            "afternoon": "theme_06_dappled_backyard_sanctuary/level_02_afternoon.svg",
+            "night": "theme_06_dappled_backyard_sanctuary/level_02_night.svg"
+          }
+        },
+        {
+          "level": 3,
+          "title": "Flagstone Stepping Walk",
+          "variants": {
+            "morning": "theme_06_dappled_backyard_sanctuary/level_03_morning.svg",
+            "noon": "theme_06_dappled_backyard_sanctuary/level_03_noon.svg",
+            "afternoon": "theme_06_dappled_backyard_sanctuary/level_03_afternoon.svg",
+            "night": "theme_06_dappled_backyard_sanctuary/level_03_night.svg"
+          }
+        },
+        {
+          "level": 4,
+          "title": "Terracotta Potted Plants",
+          "variants": {
+            "morning": "theme_06_dappled_backyard_sanctuary/level_04_morning.svg",
+            "noon": "theme_06_dappled_backyard_sanctuary/level_04_noon.svg",
+            "afternoon": "theme_06_dappled_backyard_sanctuary/level_04_afternoon.svg",
+            "night": "theme_06_dappled_backyard_sanctuary/level_04_night.svg"
+          }
+        },
+        {
+          "level": 5,
+          "title": "Cozy Timber Cottage Wall",
+          "variants": {
+            "morning": "theme_06_dappled_backyard_sanctuary/level_05_morning.svg",
+            "noon": "theme_06_dappled_backyard_sanctuary/level_05_noon.svg",
+            "afternoon": "theme_06_dappled_backyard_sanctuary/level_05_afternoon.svg",
+            "night": "theme_06_dappled_backyard_sanctuary/level_05_night.svg"
+          }
+        },
+        {
+          "level": 6,
+          "title": "Classic Wooden Bench",
+          "variants": {
+            "morning": "theme_06_dappled_backyard_sanctuary/level_06_morning.svg",
+            "noon": "theme_06_dappled_backyard_sanctuary/level_06_noon.svg",
+            "afternoon": "theme_06_dappled_backyard_sanctuary/level_06_afternoon.svg",
+            "night": "theme_06_dappled_backyard_sanctuary/level_06_night.svg"
+          }
+        },
+        {
+          "level": 7,
+          "title": "Potting Table & Ivy",
+          "variants": {
+            "morning": "theme_06_dappled_backyard_sanctuary/level_07_morning.svg",
+            "noon": "theme_06_dappled_backyard_sanctuary/level_07_noon.svg",
+            "afternoon": "theme_06_dappled_backyard_sanctuary/level_07_afternoon.svg",
+            "night": "theme_06_dappled_backyard_sanctuary/level_07_night.svg"
+          }
+        },
+        {
+          "level": 8,
+          "title": "Blooming Hostas & Roses",
+          "variants": {
+            "morning": "theme_06_dappled_backyard_sanctuary/level_08_morning.svg",
+            "noon": "theme_06_dappled_backyard_sanctuary/level_08_noon.svg",
+            "afternoon": "theme_06_dappled_backyard_sanctuary/level_08_afternoon.svg",
+            "night": "theme_06_dappled_backyard_sanctuary/level_08_night.svg"
+          }
+        },
+        {
+          "level": 9,
+          "title": "Warm Cottage Windows",
+          "variants": {
+            "morning": "theme_06_dappled_backyard_sanctuary/level_09_morning.svg",
+            "noon": "theme_06_dappled_backyard_sanctuary/level_09_noon.svg",
+            "afternoon": "theme_06_dappled_backyard_sanctuary/level_09_afternoon.svg",
+            "night": "theme_06_dappled_backyard_sanctuary/level_09_night.svg"
+          }
+        },
+        {
+          "level": 10,
+          "title": "Dappled Sunlit Sanctuary",
+          "variants": {
+            "morning": "theme_06_dappled_backyard_sanctuary/level_10_morning.svg",
+            "noon": "theme_06_dappled_backyard_sanctuary/level_10_noon.svg",
+            "afternoon": "theme_06_dappled_backyard_sanctuary/level_10_afternoon.svg",
+            "night": "theme_06_dappled_backyard_sanctuary/level_10_night.svg"
+          }
+        }
+      ]
+    }
+  ],
+  "total_files": 240
+}

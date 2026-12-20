@@ -6,6 +6,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -39,6 +42,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.loveconnect.app.data.LoveRepository
+import com.loveconnect.app.util.CalendarAuthResult
+import com.loveconnect.app.util.GoogleCalendarAuthHelper
+import com.loveconnect.core.network.calendar.GoogleCalendarEventDto
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.Json
+import androidx.compose.ui.platform.LocalContext
 import com.loveconnect.core.common.health.CyclePredictionEngine
 import com.loveconnect.core.common.model.SurfaceSlot
 import com.loveconnect.core.common.time.CalendarEventSnapshot
@@ -51,6 +60,7 @@ import com.loveconnect.core.designsystem.components.LoveBackgroundCanvas
 import com.loveconnect.core.designsystem.components.LoveButton
 import com.loveconnect.core.designsystem.components.LoveButtonVariant
 import com.loveconnect.core.designsystem.components.LoveCard
+import com.loveconnect.core.designsystem.components.LoveConfirmDeleteDialog
 import com.loveconnect.core.designsystem.components.LoveDatePickerField
 import com.loveconnect.core.designsystem.components.LoveIcon
 import com.loveconnect.core.designsystem.components.LoveSelectChip
@@ -90,6 +100,32 @@ fun CalendarScreen(
     var eventHour by remember { mutableIntStateOf(19) }
     var eventMinute by remember { mutableIntStateOf(0) }
     var eventNotes by remember { mutableStateOf("") }
+    var pendingDeleteEventId by remember { mutableStateOf<String?>(null) }
+    var syncingGcal by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val gcalConsentLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult(),
+    ) { res ->
+        val token = GoogleCalendarAuthHelper.extractTokenFromConsentResult(context, res.data)
+        if (!token.isNullOrBlank()) {
+            scope.launch {
+                syncingGcal = true
+                repository.syncGoogleCalendarNow(token)
+                    .onSuccess { cnt -> repository.showTopToast("Synced $cnt Google Calendar events") }
+                    .onFailure { err -> repository.showTopToast(err.message ?: "Calendar sync failed", isError = true) }
+                syncingGcal = false
+            }
+        }
+    }
+    val gcalEvents = remember(profile.googleCalendarEventsJson) {
+        if (profile.googleCalendarEventsJson.isBlank()) emptyList()
+        else runCatching {
+            Json { ignoreUnknownKeys = true }.decodeFromString(
+                ListSerializer(GoogleCalendarEventDto.serializer()),
+                profile.googleCalendarEventsJson,
+            )
+        }.getOrDefault(emptyList())
+    }
 
     val startDate = remember(profile.relationshipStartIso) {
         runCatching { LocalDate.parse(profile.relationshipStartIso) }.getOrElse { LocalDate.now().minusMonths(8) }
@@ -165,12 +201,39 @@ fun CalendarScreen(
                     Spacer(modifier = Modifier.width(LoveSpacing.Space100))
                     Text(text = "Shared calendar", style = LoveTheme.type.heading5, color = colors.textPrimary)
                 }
-                LoveStatusPill(
-                    label = if (showCycleOverlay) "Cycle on" else "Cycle off",
-                    iconRes = LoveIcons.Drop,
-                    tone = if (showCycleOverlay) colors.periodTone else colors.iconSubtle,
-                    modifier = Modifier.clickable { tapFeedback(); showCycleOverlay = !showCycleOverlay },
-                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    LoveStatusPill(
+                        label = if (syncingGcal) "Sync..." else if (profile.googleCalendarConnected) "GCal" else "Sync",
+                        iconRes = LoveIcons.Calendar,
+                        tone = if (profile.googleCalendarConnected) colors.success else colors.textAccent,
+                        modifier = Modifier.clickable(enabled = !syncingGcal) {
+                            tapFeedback()
+                            scope.launch {
+                                syncingGcal = true
+                                when (val auth = GoogleCalendarAuthHelper.authorize(context)) {
+                                    is CalendarAuthResult.Authorized -> {
+                                        repository.syncGoogleCalendarNow(auth.accessToken)
+                                            .onSuccess { cnt -> repository.showTopToast("Synced $cnt Google Calendar events") }
+                                            .onFailure { err -> repository.showTopToast(err.message ?: "Calendar sync failed", isError = true) }
+                                    }
+                                    is CalendarAuthResult.NeedsConsent -> {
+                                        gcalConsentLauncher.launch(IntentSenderRequest.Builder(auth.pendingIntent.intentSender).build())
+                                    }
+                                    is CalendarAuthResult.Failed -> {
+                                        repository.showTopToast(auth.message, isError = true)
+                                    }
+                                }
+                                syncingGcal = false
+                            }
+                        },
+                    )
+                    LoveStatusPill(
+                        label = if (showCycleOverlay) "Cycle" else "Off",
+                        iconRes = LoveIcons.Drop,
+                        tone = if (showCycleOverlay) colors.periodTone else colors.iconSubtle,
+                        modifier = Modifier.clickable { tapFeedback(); showCycleOverlay = !showCycleOverlay },
+                    )
+                }
             }
 
             // Month Grid Card
@@ -445,7 +508,7 @@ fun CalendarScreen(
                                         .clip(RoundedCornerShape(LoveRadius.R12))
                                         .clickable {
                                             tapFeedback()
-                                            scope.launch { repository.deleteCalendarEvent(snap.id) }
+                                            pendingDeleteEventId = snap.id
                                         },
                                 ) {
                                     LoveIcon(iconRes = LoveIcons.Trash, contentDescription = "Delete plan", tint = colors.iconSubtle, size = 18.dp)
@@ -492,6 +555,31 @@ fun CalendarScreen(
                 }
             }
 
+            val selectedGcal = remember(gcalEvents, selectedDate) {
+                val selIso = selectedDate.toString()
+                gcalEvents.filter { it.dateIso == selIso && it.loveConnectId.isBlank() }
+            }
+            if (selectedGcal.isNotEmpty()) {
+                Text(text = "From Google Calendar", style = LoveTheme.type.title3, color = colors.textPrimary)
+                selectedGcal.forEach { gev ->
+                    LoveCard(outerRadius = LoveRadius.R16, modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(text = gev.title, style = LoveTheme.type.title4, color = colors.textPrimary)
+                                if (gev.timeLabel.isNotBlank()) {
+                                    Text(text = gev.timeLabel, style = LoveTheme.type.monoCaption, color = colors.textSecondary)
+                                }
+                            }
+                            LoveStatusPill(label = "Google", iconRes = LoveIcons.Calendar, tone = colors.success)
+                        }
+                    }
+                }
+            }
+
             Text(text = "Monthsary & milestones", style = LoveTheme.type.title2, color = colors.textPrimary)
             milestones.forEach { m ->
                 LoveCard(outerRadius = LoveRadius.R24, modifier = Modifier.fillMaxWidth()) {
@@ -513,5 +601,17 @@ fun CalendarScreen(
                 }
             }
         }
+    }
+    val delEvId = pendingDeleteEventId
+    if (delEvId != null) {
+        LoveConfirmDeleteDialog(
+            title = "Delete plan?",
+            message = "This event will be removed from your shared calendar (and Google Calendar if synced).",
+            onConfirm = {
+                pendingDeleteEventId = null
+                scope.launch { repository.deleteCalendarEvent(delEvId) }
+            },
+            onDismiss = { pendingDeleteEventId = null },
+        )
     }
 }

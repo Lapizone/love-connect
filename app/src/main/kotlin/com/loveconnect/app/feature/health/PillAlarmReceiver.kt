@@ -157,15 +157,14 @@ class PillAlarmReceiver : BroadcastReceiver() {
             .setPriority(if (urgent) NotificationCompat.PRIORITY_MAX else NotificationCompat.PRIORITY_HIGH)
             .setCategory(if (urgent) NotificationCompat.CATEGORY_ALARM else NotificationCompat.CATEGORY_REMINDER)
             .setVisibility(if (discreet) NotificationCompat.VISIBILITY_PRIVATE else NotificationCompat.VISIBILITY_PUBLIC)
-            .setAutoCancel(true)
+            .setOngoing(urgent)
+            .setAutoCancel(!urgent)
+            .setContentIntent(alarmActivityPi)
             .addAction(0, "Mark taken", markTakenPi)
             .addAction(0, "Snooze ${snoozeMin}m", snoozePi)
             .addAction(0, "Dismiss", dismissPi)
 
-        if (openPi != null) {
-            builder.setContentIntent(openPi)
-        }
-        if (urgent && (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE || manager.canUseFullScreenIntent())) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE || manager.canUseFullScreenIntent()) {
             builder.setFullScreenIntent(alarmActivityPi, true)
         }
         manager.notify(NOTIF_ID, builder.build())
@@ -212,6 +211,23 @@ class PillAlarmReceiver : BroadcastReceiver() {
             runCatching {
                 context.getSystemService(NotificationManager::class.java)?.cancel(NOTIF_ID)
             }
+        }
+
+        fun triggerTestAlarmNow(
+            context: Context,
+            pillName: String,
+            snoozeMinutes: Int = 15,
+            urgent: Boolean = true,
+            discreet: Boolean = false,
+        ) {
+            val intent = Intent(context, PillAlarmReceiver::class.java).apply {
+                putExtra(EXTRA_PILL_NAME, pillName.ifBlank { "Daily pill" })
+                putExtra(EXTRA_URGENT, urgent)
+                putExtra(EXTRA_SNOOZE_MIN, snoozeMinutes.coerceIn(5, 60))
+                putExtra(EXTRA_DISCREET, discreet)
+                putExtra(EXTRA_IS_SNOOZE, true)
+            }
+            context.sendBroadcast(intent)
         }
 
         fun scheduleDailyReminder(

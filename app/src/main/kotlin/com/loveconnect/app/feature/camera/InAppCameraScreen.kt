@@ -154,6 +154,7 @@ fun InAppCameraScreen(
     var showShutterFlash by remember { mutableStateOf(false) }
     var capturedFile by remember { mutableStateOf<File?>(null) }
     var editableBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var recordedVideoFile by remember { mutableStateOf<File?>(null) }
     var collageMode by remember { mutableStateOf(false) }
     var collageBitmaps by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
     var showCollageStudio by remember { mutableStateOf(false) }
@@ -346,32 +347,7 @@ fun InAppCameraScreen(
                 isRecordingVideo = false
                 activeRecording = null
                 if (!event.hasError() && !isDisposed) {
-                    scope.launch {
-                        runCatching {
-                            val saved = repository.importMediaToEncryptedVault(
-                                sourceUri = Uri.fromFile(mp4File),
-                                scope = VaultScope.SHARED,
-                                albumName = "Camera Video",
-                                caption = "Recorded video",
-                                viewOnce = viewOnce,
-                                explicitMimeType = "video/mp4",
-                            )
-                            if (defaultSendToChat) {
-                                repository.sendTextMessage(
-                                    text = "Video (${saved.sizeBytes / 1024} KB)",
-                                    msgType = "video",
-                                    vaultItemId = saved.id,
-                                    viewOnce = viewOnce,
-                                )
-                            }
-                            runCatching { mp4File.delete() }
-                            repository.showTopToast(if (defaultSendToChat) "Video sent to ${profile.partnerName}" else "Video saved to Vault")
-                            onDone()
-                        }.onFailure {
-                            runCatching { mp4File.delete() }
-                            statusError = "Could not save recorded video"
-                        }
-                    }
+                    recordedVideoFile = mp4File
                 } else {
                     runCatching { mp4File.delete() }
                     if (event.hasError()) {
@@ -392,7 +368,45 @@ fun InAppCameraScreen(
             .background(Color(0xFF0A0A0B)),
     ) {
         val editing = editableBitmap
-        if (showCollageStudio && collageBitmaps.size >= 2) {
+        val previewingVideo = recordedVideoFile
+        if (previewingVideo != null && previewingVideo.exists()) {
+            VideoEditorSurface(
+                videoFile = previewingVideo,
+                partnerName = profile.partnerName,
+                defaultSendToChat = defaultSendToChat,
+                defaultViewOnce = viewOnce,
+                onDiscard = {
+                    runCatching { previewingVideo.delete() }
+                    recordedVideoFile = null
+                },
+                onSend = { file, vidCaption, _, _, toChat, isViewOnce ->
+                    runCatching {
+                        val saved = repository.importMediaToEncryptedVault(
+                            sourceUri = Uri.fromFile(file),
+                            scope = VaultScope.SHARED,
+                            albumName = "Camera Video",
+                            caption = vidCaption.ifBlank { "Recorded video" },
+                            viewOnce = isViewOnce,
+                            explicitMimeType = "video/mp4",
+                        )
+                        if (toChat) {
+                            repository.sendTextMessage(
+                                text = vidCaption.ifBlank { "Video (${saved.sizeBytes / 1024} KB)" },
+                                msgType = "video",
+                                vaultItemId = saved.id,
+                                viewOnce = isViewOnce,
+                            )
+                        }
+                        runCatching { file.delete() }
+                        recordedVideoFile = null
+                        repository.showTopToast(if (toChat) "Video sent to ${profile.partnerName}" else "Video saved to Vault")
+                        onDone()
+                    }.onFailure {
+                        repository.showTopToast("Could not save recorded video", isError = true)
+                    }
+                },
+            )
+        } else if (showCollageStudio && collageBitmaps.size >= 2) {
             CollageStudioScreen(
                 bitmaps = collageBitmaps,
                 partnerName = profile.partnerName,

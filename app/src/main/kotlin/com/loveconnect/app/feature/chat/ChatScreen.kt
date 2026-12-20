@@ -126,6 +126,8 @@ import androidx.media3.ui.PlayerView
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
+import com.loveconnect.app.data.ChatOutgoingState
+import com.loveconnect.app.data.ChatSendStatus
 import com.loveconnect.app.data.LoveRepository
 import com.loveconnect.app.feature.camera.PhotoEditorSurface
 import com.loveconnect.app.feature.camera.decodeUprightBitmapFromStream
@@ -339,6 +341,8 @@ fun ChatScreen(
     var searchQuery by remember { mutableStateOf("") }
     var searchMatchCursor by remember { mutableIntStateOf(0) }
     var showStreakSheet by remember { mutableStateOf(false) }
+    var viewingFile by remember { mutableStateOf<Pair<VaultItemEntity, String>?>(null) }
+    val outgoingChatStates by repository.outgoingChatStates.collectAsStateWithLifecycle()
 
     val filePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -982,6 +986,8 @@ fun ChatScreen(
                                         }
                                         ChatBubbleItem(
                                             message = msg,
+                                            outgoingState = outgoingChatStates[msg.id],
+                                            onViewFile = { item, fileName -> viewingFile = item to fileName },
                                             repliedMessage = msg.replyToId?.let { messagesById[it] },
                                             syncedVaultItem = msg.vaultItemId?.let { vaultById[it] },
                                             repository = repository,
@@ -1903,6 +1909,7 @@ fun ChatScreen(
                     vaultById = vaultById,
                     onOpenVault = onOpenVault,
                     onOpenSearch = { showSearchBar = true },
+                    onViewFile = { item, fileName -> viewingFile = item to fileName },
                     onDownloadFile = { item, fileName ->
                         scope.launch {
                             repository.exportVaultFileToDownloads(item, fileName)
@@ -1958,6 +1965,15 @@ fun ChatScreen(
                         }
                     },
                     onClose = { viewingMediaMsg = null },
+                )
+            }
+            val activeFilePair = viewingFile
+            if (activeFilePair != null) {
+                ChatFileViewerDialog(
+                    fileName = activeFilePair.second,
+                    vaultItem = activeFilePair.first,
+                    repository = repository,
+                    onDismiss = { viewingFile = null },
                 )
             }
         }
@@ -2306,6 +2322,8 @@ private fun PartnerTypingHeartsBubble(
 @Composable
 private fun ChatBubbleItem(
     message: MessageEntity,
+    outgoingState: ChatOutgoingState? = null,
+    onViewFile: (VaultItemEntity, String) -> Unit = { _, _ -> },
     repliedMessage: MessageEntity?,
     syncedVaultItem: VaultItemEntity?,
     repository: LoveRepository,
@@ -2553,6 +2571,8 @@ private fun ChatBubbleItem(
                 }
             }
 
+            val isSendFailed = outgoingState?.status == ChatSendStatus.FAILED
+            val isSendingNow = outgoingState?.status == ChatSendStatus.SENDING
             Box(
                 modifier = Modifier
                     .align(if (alignEnd) Alignment.CenterEnd else Alignment.CenterStart)
@@ -2565,8 +2585,12 @@ private fun ChatBubbleItem(
                     .clip(bubbleShape)
                     .background(if (alignEnd) colors.surfaceAccentSubtle else colors.surfacePrimary)
                     .border(
-                        width = if (showReactionPicker || isHighlighted) 2.dp else 1.dp,
-                        color = if (showReactionPicker || isHighlighted || alignEnd) colors.borderAction else colors.borderPrimary,
+                        width = if (isSendFailed || showReactionPicker || isHighlighted) 2.dp else 1.dp,
+                        color = when {
+                            isSendFailed -> colors.error
+                            showReactionPicker || isHighlighted || alignEnd -> colors.borderAction
+                            else -> colors.borderPrimary
+                        },
                         shape = bubbleShape,
                     )
                     .combinedClickable(
@@ -2770,17 +2794,13 @@ private fun ChatBubbleItem(
                             val bubbleScope = rememberCoroutineScope()
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable {
                                         val vItem = syncedVaultItem
                                         if (vItem != null) {
-                                            bubbleScope.launch {
-                                                repository.exportVaultFileToDownloads(vItem, fileName)
-                                                    .onSuccess { saved -> repository.showTopToast("Saved to Downloads/Love Connect/$saved") }
-                                                    .onFailure { err -> repository.showTopToast(err.message ?: "Download failed", isError = true) }
-                                            }
+                                            onViewFile(vItem, fileName)
                                         }
                                     },
                             ) {
@@ -2802,12 +2822,31 @@ private fun ChatBubbleItem(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     Text(
-                                        text = "$ext${if (sizeLabel.isNotBlank()) " · $sizeLabel" else ""} · Tap to download",
+                                        text = "$ext${if (sizeLabel.isNotBlank()) " · $sizeLabel" else ""} · Tap to view",
                                         style = LoveTheme.type.caption5,
                                         color = colors.textSecondary,
                                     )
                                 }
-                                LoveIcon(iconRes = LoveIcons.Download, contentDescription = "Download file", tint = colors.textAccent, size = 18.dp)
+                                if (syncedVaultItem != null) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .clip(CircleShape)
+                                            .background(colors.surfaceSecondary)
+                                            .border(1.dp, colors.borderAction, CircleShape)
+                                            .clickable {
+                                                val vItem = syncedVaultItem
+                                                bubbleScope.launch {
+                                                    repository.exportVaultFileToDownloads(vItem, fileName)
+                                                        .onSuccess { saved -> repository.showTopToast("Saved to Downloads/Love Connect/$saved") }
+                                                        .onFailure { err -> repository.showTopToast(err.message ?: "Download failed", isError = true) }
+                                                }
+                                            },
+                                    ) {
+                                        LoveIcon(iconRes = LoveIcons.Download, contentDescription = "Download file", tint = colors.textAccent, size = 16.dp)
+                                    }
+                                }
                             }
                         }
                         message.msgType == "voice" -> {
@@ -2857,33 +2896,67 @@ private fun ChatBubbleItem(
                         }
                         isMedia || (isEncryptedGif && message.viewOnce) -> {
                             val opened = message.viewOnce && message.viewedAtEpochMs != null
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            val isVid = message.msgType == "video"
+                            var inlineThumb by remember(message.id, syncedVaultItem?.id) { mutableStateOf<ImageBitmap?>(null) }
+                            LaunchedEffect(message.id, syncedVaultItem?.id, syncedVaultItem?.localEncryptedPath, opened) {
+                                if (message.viewOnce || opened || inlineThumb != null) return@LaunchedEffect
+                                val item = syncedVaultItem ?: message.vaultItemId?.let { repository.getVaultItemById(it) } ?: return@LaunchedEffect
+                                val ready = runCatching { repository.ensureVaultItemDownloaded(item) }.getOrDefault(item)
+                                val f = File(ready.localEncryptedPath)
+                                if (!f.exists() || f.length() == 0L) return@LaunchedEffect
+                                if (!isVid) {
+                                    inlineThumb = runCatching {
+                                        val bytes = repository.decryptVaultImageToRam(ready)
+                                        repository.decodeScaledBitmapOffMain(bytes, maxDim = 640)?.asImageBitmap()
+                                    }.getOrNull()
+                                }
+                            }
+
+                            if (!message.viewOnce && !opened && inlineThumb != null) {
                                 Box(
                                     contentAlignment = Alignment.Center,
                                     modifier = Modifier
-                                        .size(40.dp)
-                                        .clip(RoundedCornerShape(LoveRadius.R12))
+                                        .fillMaxWidth()
+                                        .heightIn(min = 140.dp, max = 230.dp)
+                                        .clip(RoundedCornerShape(LoveRadius.R16))
                                         .background(colors.surfaceSecondary),
                                 ) {
-                                    LoveIcon(
-                                        iconRes = if (message.msgType == "video") LoveIcons.Video else LoveIcons.Images,
-                                        contentDescription = null,
-                                        tint = colors.iconAccent,
-                                        size = 20.dp,
+                                    Image(
+                                        bitmap = inlineThumb!!,
+                                        contentDescription = message.bodyText.ifBlank { "Shared photo" },
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
                                     )
                                 }
-                                Spacer(modifier = Modifier.width(LoveSpacing.Space100))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = if (opened) "View once opened" else message.bodyText,
-                                        style = LoveTheme.type.body4,
-                                        color = colors.textPrimary,
-                                    )
-                                    Text(
-                                        text = if (opened) "Cleared" else "Tap to view",
-                                        style = LoveTheme.type.caption5,
-                                        color = colors.textSecondary,
-                                    )
+                            } else {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(44.dp)
+                                            .clip(RoundedCornerShape(LoveRadius.R12))
+                                            .background(colors.surfaceSecondary),
+                                    ) {
+                                        LoveIcon(
+                                            iconRes = if (isVid) LoveIcons.Video else LoveIcons.Images,
+                                            contentDescription = null,
+                                            tint = colors.iconAccent,
+                                            size = 22.dp,
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(LoveSpacing.Space100))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = if (opened) "View once opened" else message.bodyText,
+                                            style = LoveTheme.type.body4,
+                                            color = colors.textPrimary,
+                                        )
+                                        Text(
+                                            text = if (opened) "Cleared" else if (isVid) "Tap to play video" else "Tap to view photo",
+                                            style = LoveTheme.type.caption5,
+                                            color = colors.textSecondary,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -2917,6 +2990,110 @@ private fun ChatBubbleItem(
                                     }
                                 }
                                 Text(text = annotated, style = LoveTheme.type.body3, color = colors.textPrimary)
+                                val firstUrl = links.firstOrNull()?.launchUrl
+                                if (firstUrl != null) {
+                                    var linkPreview by remember(firstUrl) { mutableStateOf<ChatLinkPreview?>(null) }
+                                    LaunchedEffect(firstUrl) {
+                                        linkPreview = LinkPreviewFetcher.fetchPreview(firstUrl)
+                                    }
+                                    val lp = linkPreview
+                                    if (lp != null) {
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(LoveRadius.R12))
+                                                .background(colors.surfaceSecondary)
+                                                .border(1.dp, colors.borderSubtle, RoundedCornerShape(LoveRadius.R12))
+                                                .clickable { openChatUrlSafely(context, lp.url) }
+                                                .padding(8.dp),
+                                        ) {
+                                            if (lp.imageUrl.isNotBlank()) {
+                                                AsyncImage(
+                                                    model = lp.imageUrl,
+                                                    contentDescription = lp.title,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(110.dp)
+                                                        .clip(RoundedCornerShape(LoveRadius.R8)),
+                                                )
+                                                Spacer(modifier = Modifier.height(6.dp))
+                                            }
+                                            Text(text = lp.host, style = LoveTheme.type.caption5, color = colors.textAccent, maxLines = 1)
+                                            Text(
+                                                text = lp.title,
+                                                style = LoveTheme.type.title4,
+                                                color = colors.textPrimary,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            if (lp.description.isNotBlank()) {
+                                                Text(
+                                                    text = lp.description,
+                                                    style = LoveTheme.type.caption5,
+                                                    color = colors.textSecondary,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Live Upload Progress Spinner OR Red Send-Failed State with 1-Tap Retry
+                    if (isSendingNow && outgoingState != null) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            androidx.compose.material3.CircularProgressIndicator(
+                                progress = { outgoingState.progress.coerceIn(0.1f, 0.98f) },
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = colors.actionPrimary,
+                            )
+                            Text(
+                                text = "Sending ${(outgoingState.progress * 100).toInt().coerceIn(5, 99)}%...",
+                                style = LoveTheme.type.caption5,
+                                color = colors.textSecondary,
+                            )
+                        }
+                    } else if (isSendFailed && outgoingState != null) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(LoveRadius.R12))
+                                .background(colors.error.copy(alpha = 0.14f))
+                                .border(1.dp, colors.error.copy(alpha = 0.5f), RoundedCornerShape(LoveRadius.R12))
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                        ) {
+                            Text(
+                                text = "Send failed · ${outgoingState.errorReason.ifBlank { "Offline" }}",
+                                style = LoveTheme.type.caption5,
+                                color = colors.error,
+                                maxLines = 2,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(LoveRadius.Full))
+                                    .background(colors.error)
+                                    .clickable {
+                                        scope.launch { repository.retryFailedChatMessage(message.id) }
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                            ) {
+                                Text(text = "Retry", style = LoveTheme.type.caption5, color = Color.White)
                             }
                         }
                     }

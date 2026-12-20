@@ -105,6 +105,7 @@ class MainActivity : FragmentActivity() {
     private var isInSystemPip by mutableStateOf(false)
     private var windowSecureRequested = false
     private var pendingRouteFromNotification by mutableStateOf<String?>(null)
+    private var pendingCallAction by mutableStateOf<String?>(null)
     private var canInstallPackagesState by mutableStateOf(false)
 
     private fun sanitizeNotificationRoute(raw: String?): String? =
@@ -120,6 +121,7 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         pendingRouteFromNotification = sanitizeNotificationRoute(intent?.getStringExtra("lc_route"))
+        pendingCallAction = intent?.getStringExtra("lc_call_action")
         canInstallPackagesState = appUpdateManager.canInstallPackages()
         enableEdgeToEdge()
 
@@ -142,9 +144,17 @@ class MainActivity : FragmentActivity() {
             ) { /* Permission granted or declined; user can revisit anytime in Settings */ }
 
             // Skip splash immediately when opening from an incoming call or notification deep-link
-            LaunchedEffect(pendingRouteFromNotification, callState.status) {
-                if (pendingRouteFromNotification != null || callState.status != CallStatus.IDLE) {
+            LaunchedEffect(pendingRouteFromNotification, pendingCallAction, callState.status) {
+                if (pendingRouteFromNotification != null || pendingCallAction != null || callState.status != CallStatus.IDLE) {
                     showSplash = false
+                }
+            }
+
+            // Accept incoming call tapped directly from CallStyle notification
+            LaunchedEffect(pendingCallAction, callState.status) {
+                if (pendingCallAction == "accept" && callState.status == CallStatus.RINGING_INCOMING) {
+                    pendingCallAction = null
+                    repository.acceptIncomingCall()
                 }
             }
 
@@ -415,6 +425,7 @@ class MainActivity : FragmentActivity() {
                                 SettingsScreen(
                                     repository = repository,
                                     appUpdateManager = appUpdateManager,
+                                    onOpenThemeStudio = { navController.navigate("theme_studio") },
                                     onBack = { navController.popBackStack() },
                                 )
                             }
@@ -590,6 +601,9 @@ class MainActivity : FragmentActivity() {
         setIntent(intent)
         sanitizeNotificationRoute(intent.getStringExtra("lc_route"))?.let {
             pendingRouteFromNotification = it
+        }
+        intent.getStringExtra("lc_call_action")?.let {
+            pendingCallAction = it
         }
     }
 

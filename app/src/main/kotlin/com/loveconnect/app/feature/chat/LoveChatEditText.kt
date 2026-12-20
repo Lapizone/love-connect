@@ -52,9 +52,10 @@ class LoveChatEditText(context: Context) : EditText(context) {
         gravity = Gravity.CENTER_VERTICAL or Gravity.START
         inputType = InputType.TYPE_CLASS_TEXT or
             InputType.TYPE_TEXT_FLAG_MULTI_LINE or
-            InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or
+            InputType.TYPE_TEXT_VARIATION_SHORT_MESSAGE
         maxLines = 4
-        imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI
+        imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_ACTION_SEND
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
         setTextColor(Color.WHITE)
         setHintTextColor(Color.argb(145, 255, 255, 255))
@@ -97,9 +98,29 @@ class LoveChatEditText(context: Context) : EditText(context) {
         suppressWatcher = false
     }
 
+    override fun onTextContextMenuItem(id: Int): Boolean {
+        if (id == android.R.id.paste || id == android.R.id.pasteAsPlainText) {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+            val clip = cm?.primaryClip
+            if (clip != null) {
+                var handled = false
+                for (i in 0 until clip.itemCount) {
+                    val uri = clip.getItemAt(i).uri ?: continue
+                    val mime = context.contentResolver.getType(uri).orEmpty()
+                    if (mime.startsWith("image/")) {
+                        handled = true
+                        deliverUriBytes(uri, mime)
+                    }
+                }
+                if (handled) return true
+            }
+        }
+        return super.onTextContextMenuItem(id)
+    }
+
     override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
         val ic = super.onCreateInputConnection(outAttrs) ?: return null
-        val mimes = arrayOf("image/gif", "image/png", "image/webp", "image/jpeg", "image/*")
+        val mimes = arrayOf("image/gif", "image/webp", "image/png", "image/jpeg", "image/*")
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N_MR1) {
             outAttrs.contentMimeTypes = mimes
@@ -107,9 +128,15 @@ class LoveChatEditText(context: Context) : EditText(context) {
         EditorInfoCompat.setContentMimeTypes(outAttrs, mimes)
         if (outAttrs.extras == null) outAttrs.extras = Bundle()
         outAttrs.extras.putStringArray(
+            "androidx.core.view.inputmethod.EditorInfoCompat.CONTENT_MIME_TYPES",
+            mimes,
+        )
+        outAttrs.extras.putStringArray(
             "android.support.v13.view.inputmethod.EditorInfoCompat.CONTENT_MIME_TYPES",
             mimes,
         )
+        // Strip unsupported NO_PERSONALIZED flags so Facemoji / Gboard / Samsung keep GIF picker enabled
+        outAttrs.imeOptions = outAttrs.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING.inv()
         Log.d("LoveChatEditText", "onCreateInputConnection mimes=${outAttrs.contentMimeTypes?.joinToString()}")
 
         val compatCallback = InputConnectionCompat.OnCommitContentListener { inputContentInfo, flags, _ ->

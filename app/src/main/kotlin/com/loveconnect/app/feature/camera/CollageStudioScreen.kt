@@ -126,30 +126,16 @@ fun CollageStudioScreen(
 
     val currentEditorBmp = editorBitmap
     if (currentEditorBmp != null) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(colors.canvas)
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .padding(horizontal = LoveSpacing.Space200, vertical = LoveSpacing.Space100),
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState()),
-            ) {
-                PhotoEditorSurface(
-                    sourceBitmap = currentEditorBmp,
-                    partnerName = partnerName,
-                    initialFilter = PhotoFilterPreset.NORMAL,
-                    defaultSendToChat = allowChatSend,
-                    defaultSendToWidget = false,
-                    onCancel = { editorBitmap = null },
-                    onConfirmSend = onConfirmSend,
-                )
-            }
-        }
+        // Render PhotoEditorSurface fullscreen directly with ZERO verticalScroll wrapper so controls never overlap!
+        PhotoEditorSurface(
+            sourceBitmap = currentEditorBmp,
+            partnerName = partnerName,
+            initialFilter = PhotoFilterPreset.NORMAL,
+            defaultSendToChat = allowChatSend,
+            defaultSendToWidget = false,
+            onCancel = { editorBitmap = null },
+            onConfirmSend = onConfirmSend,
+        )
         return
     }
 

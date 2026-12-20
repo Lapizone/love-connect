@@ -1134,14 +1134,14 @@ fun HealthScreen(
                 scope.launch { repository.setSuppressOvulationOnPills(enabled) }
             },
             onTestLockscreenAlarm = {
-                val testIntent = Intent(context, PillAlarmActivity::class.java).apply {
-                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                    putExtra(PillAlarmReceiver.EXTRA_PILL_NAME, pillSchedule?.name ?: "Daily pill")
-                    putExtra(PillAlarmReceiver.EXTRA_SNOOZE_MIN, pillSchedule?.snoozeMinutes ?: 15)
-                    putExtra(PillAlarmReceiver.EXTRA_URGENT, true)
-                    putExtra(PillAlarmReceiver.EXTRA_DISCREET, pillSchedule?.discreetNotification ?: false)
-                }
-                runCatching { context.startActivity(testIntent) }
+                PillAlarmReceiver.triggerTestAlarmNow(
+                    context = context,
+                    pillName = pillSchedule?.name ?: "Daily pill",
+                    snoozeMinutes = pillSchedule?.snoozeMinutes ?: 15,
+                    urgent = true,
+                    discreet = pillSchedule?.discreetNotification ?: false,
+                )
+                repository.showTopToast("Test alarm sent · check full-screen alert")
             },
             onDismiss = { showPillConfigDialog = false },
             onSave = { updated ->

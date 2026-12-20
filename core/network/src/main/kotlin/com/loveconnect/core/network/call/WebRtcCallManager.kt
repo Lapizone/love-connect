@@ -7,6 +7,8 @@ import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.media.MediaRecorder
+import android.media.audiofx.LoudnessEnhancer
 import android.os.Build
 import androidx.core.content.ContextCompat
 import com.loveconnect.core.common.model.ActiveCallState
@@ -46,6 +48,7 @@ import org.webrtc.MediaConstraints
 import org.webrtc.MediaStream
 import org.webrtc.PeerConnection
 import org.webrtc.PeerConnectionFactory
+import org.webrtc.RtpParameters
 import org.webrtc.RtpReceiver
 import org.webrtc.RtpTransceiver
 import org.webrtc.SdpObserver
@@ -54,6 +57,7 @@ import org.webrtc.SurfaceTextureHelper
 import org.webrtc.VideoSink
 import org.webrtc.VideoSource
 import org.webrtc.VideoTrack
+import org.webrtc.audio.JavaAudioDeviceModule
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
@@ -109,8 +113,44 @@ class WebRtcCallManager(
     private var disconnectWatchdogJob: Job? = null
     private var answerApplied = false
     private var remoteDescriptionSet = false
-    private val pendingRemoteIce = mutableListOf<IceCandidate>()
+    private var pendingRemoteIce = mutableListOf<IceCandidate>()
     private var audioFocusRequest: AudioFocusRequest? = null
+    private var loudnessEnhancer: LoudnessEnhancer? = null
+
+    @Volatile var noiseCancellationLevel: Int = 2
+    @Volatile var voiceClarityEnabled: Boolean = true
+    @Volatile var voiceClarityBoost: Int = 60
+    @Volatile var hdVideoEnabled: Boolean = true
+
+    fun updateAudioVideoSettings(
+        noiseCancelLevel: Int,
+        clarityEnabled: Boolean,
+        clarityBoost: Int,
+        hdVideo: Boolean,
+    ) {
+        noiseCancellationLevel = noiseCancelLevel.coerceIn(0, 3)
+        voiceClarityEnabled = clarityEnabled
+        voiceClarityBoost = clarityBoost.coerceIn(0, 100)
+        hdVideoEnabled = hdVideo
+        rtcScope.launch {
+            applyVoiceClarityEffect()
+        }
+    }
+
+    private fun applyVoiceClarityEffect() {
+        runCatching {
+            val am = context.getSystemService(AudioManager::class.java)
+            val sessionId = am?.generateAudioSessionId() ?: return
+            if (!voiceClarityEnabled || voiceClarityBoost <= 0) {
+                loudnessEnhancer?.enabled = false
+                return
+            }
+            val enhancer = loudnessEnhancer ?: LoudnessEnhancer(0).also { loudnessEnhancer = it }
+            val gainMb = (voiceClarityBoost * 6).coerceIn(0, 600)
+            enhancer.setTargetGain(gainMb)
+            enhancer.enabled = true
+        }
+    }
 
     fun sharedEglContext(): EglBase.Context {
         synchronized(eglLock) {
@@ -127,10 +167,22 @@ class WebRtcCallManager(
             .createInitializationOptions()
         PeerConnectionFactory.initialize(initOpts)
         val eglCtx = sharedEglContext()
-        return PeerConnectionFactory.builder()
+        val adm = runCatching {
+            JavaAudioDeviceModule.builder(context.applicationContext)
+                .setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
+                .setUseHardwareAcousticEchoCanceler(JavaAudioDeviceModule.isBuiltInAcousticEchoCancelerSupported())
+                .setUseHardwareNoiseSuppressor(
+                    noiseCancellationLevel >= 1 && JavaAudioDeviceModule.isBuiltInNoiseSuppressorSupported(),
+                )
+                .createAudioDeviceModule()
+        }.getOrNull()
+        val builder = PeerConnectionFactory.builder()
             .setVideoEncoderFactory(DefaultVideoEncoderFactory(eglCtx, true, true))
             .setVideoDecoderFactory(DefaultVideoDecoderFactory(eglCtx))
-            .createPeerConnectionFactory()
+        if (adm != null) {
+            builder.setAudioDeviceModule(adm)
+        }
+        return builder.createPeerConnectionFactory()
             .also { factory = it }
     }
 
@@ -644,6 +696,8 @@ class WebRtcCallManager(
                             disconnectWatchdogJob?.cancel()
                             disconnectWatchdogJob = null
                             ensureRemoteVideoAttachedLocked()
+                            configureAdaptiveVideoBitrate()
+                            applyVoiceClarityEffect()
                             _callState.update {
                                 it.copy(
                                     status = CallStatus.CONNECTED,
@@ -733,12 +787,39 @@ class WebRtcCallManager(
 
     private fun attachLocalAudioTrack(f: PeerConnectionFactory, pc: PeerConnection, muted: Boolean) {
         runCatching {
-            val aSrc = f.createAudioSource(MediaConstraints())
+            val nc = noiseCancellationLevel.coerceIn(0, 3)
+            val audioConstraints = MediaConstraints().apply {
+                mandatory.add(MediaConstraints.KeyValuePair("googEchoCancellation", (nc >= 1).toString()))
+                mandatory.add(MediaConstraints.KeyValuePair("googNoiseSuppression", (nc >= 1).toString()))
+                mandatory.add(MediaConstraints.KeyValuePair("googNoiseSuppression2", (nc >= 2).toString()))
+                mandatory.add(MediaConstraints.KeyValuePair("googHighpassFilter", (nc >= 2).toString()))
+                mandatory.add(MediaConstraints.KeyValuePair("googTypingNoiseDetection", (nc >= 3).toString()))
+                mandatory.add(MediaConstraints.KeyValuePair("googAutoGainControl", voiceClarityEnabled.toString()))
+                mandatory.add(MediaConstraints.KeyValuePair("googAutoGainControl2", (voiceClarityEnabled && nc >= 2).toString()))
+            }
+            val aSrc = f.createAudioSource(audioConstraints)
             val aTrack = f.createAudioTrack("LC_AUDIO", aSrc)
             aTrack.setEnabled(!muted)
             audioSource = aSrc
             localAudioTrack = aTrack
             pc.addTrack(aTrack, listOf("LC_STREAM"))
+            applyVoiceClarityEffect()
+        }
+    }
+
+    private fun configureAdaptiveVideoBitrate() {
+        runCatching {
+            val pc = peerConnection ?: return
+            val videoSender = pc.senders.firstOrNull { it.track()?.kind() == "video" } ?: return
+            val params = videoSender.parameters ?: return
+            params.degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
+            val maxBps = if (hdVideoEnabled) 3_500_000 else 1_200_000
+            params.encodings.forEach { enc ->
+                enc.maxBitrateBps = maxBps
+                enc.minBitrateBps = 300_000
+                enc.maxFramerate = 30
+            }
+            videoSender.parameters = params
         }
     }
 
@@ -770,10 +851,18 @@ class WebRtcCallManager(
             helper = h
             val vs = f.createVideoSource(capturer.isScreencast)
             vSrc = vs
-            vs.adaptOutputFormat(640, 480, 480, 640, 24)
+            val targetW = if (hdVideoEnabled) 1920 else 1280
+            val targetH = if (hdVideoEnabled) 1080 else 720
+            vs.adaptOutputFormat(targetW, targetH, targetH, targetW, 30)
             capturer.initialize(h, context.applicationContext, vs.capturerObserver)
-            runCatching { capturer.startCapture(640, 480, 24) }.onFailure {
-                capturer.startCapture(480, 640, 15)
+            runCatching { capturer.startCapture(targetW, targetH, 30) }.recoverCatching {
+                vs.adaptOutputFormat(1280, 720, 720, 1280, 30)
+                capturer.startCapture(1280, 720, 30)
+            }.onFailure {
+                vs.adaptOutputFormat(640, 480, 480, 640, 24)
+                runCatching { capturer.startCapture(640, 480, 24) }.onFailure {
+                    capturer.startCapture(480, 640, 15)
+                }
             }
             val vTrack = f.createVideoTrack("LC_VIDEO", vs)
             vTrack.setEnabled(enabled)
@@ -783,6 +872,7 @@ class WebRtcCallManager(
             localVideoTrack = vTrack
             localRenderer?.let { runCatching { vTrack.addSink(it) } }
             pc.addTrack(vTrack, listOf("LC_STREAM"))
+            configureAdaptiveVideoBitrate()
         }.onFailure {
             runCatching { capturer.stopCapture() }
             runCatching { capturer.dispose() }
@@ -838,6 +928,12 @@ class WebRtcCallManager(
 
     private fun configureAudioForCall(speakerOn: Boolean) {
         runCatching {
+            loudnessEnhancer?.enabled = false
+            loudnessEnhancer?.release()
+            loudnessEnhancer = null
+        }
+
+        runCatching {
             val am = context.getSystemService(AudioManager::class.java)
             am.mode = AudioManager.MODE_IN_COMMUNICATION
             setSpeakerphone(speakerOn)
@@ -858,6 +954,12 @@ class WebRtcCallManager(
 
     @Suppress("DEPRECATION")
     private fun setSpeakerphone(enabled: Boolean) {
+        runCatching {
+            loudnessEnhancer?.enabled = false
+            loudnessEnhancer?.release()
+            loudnessEnhancer = null
+        }
+
         runCatching {
             val am = context.getSystemService(AudioManager::class.java)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -925,6 +1027,12 @@ class WebRtcCallManager(
 
         runCatching { surfaceTextureHelper?.dispose() }
         surfaceTextureHelper = null
+
+        runCatching {
+            loudnessEnhancer?.enabled = false
+            loudnessEnhancer?.release()
+            loudnessEnhancer = null
+        }
 
         runCatching {
             val am = context.getSystemService(AudioManager::class.java)

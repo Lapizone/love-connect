@@ -19,6 +19,8 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.Person
 import androidx.core.app.RemoteInput
+import androidx.core.content.pm.ShortcutInfoCompat
+import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
 import com.loveconnect.core.common.model.PokePattern
 import java.io.File
@@ -38,7 +40,10 @@ class LoveNotificationManager(private val context: Context) {
         const val CHANNEL_PARTNER_ACTIVITY = "love_connect_activity_v2"
         const val CHANNEL_PILL_URGENT = "love_connect_pill_urgent_v1"
         const val ACTION_INLINE_REPLY = "com.loveconnect.app.ACTION_INLINE_REPLY"
+        const val ACTION_CALL_ACCEPT = "com.loveconnect.app.ACTION_CALL_ACCEPT"
+        const val ACTION_CALL_DECLINE = "com.loveconnect.app.ACTION_CALL_DECLINE"
         const val EXTRA_REPLY_TEXT_KEY = "key_inline_reply"
+        const val PARTNER_SHORTCUT_ID = "lc_partner_priority_chat"
         const val NOTIF_ID_MESSAGE = 7103
         private const val NOTIF_ID_CALL = 7101
         private const val NOTIF_ID_POKE = 7102
@@ -190,6 +195,35 @@ class LoveNotificationManager(private val context: Context) {
         }.getOrNull()
     }
 
+    fun ensurePartnerConversationShortcut(partnerName: String, partnerAvatarPath: String = "") {
+        runCatching {
+            val safeName = partnerName.ifBlank { "Partner" }
+            val avatarBmp = loadCircularAvatarBitmap(partnerAvatarPath)
+            val person = Person.Builder()
+                .setName(safeName)
+                .setKey("partner")
+                .setImportant(true)
+                .apply { if (avatarBmp != null) setIcon(IconCompat.createWithBitmap(avatarBmp)) }
+                .build()
+            val openChatIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)?.apply {
+                action = Intent.ACTION_VIEW
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra("lc_route", "chat")
+            } ?: return
+            val shortcut = ShortcutInfoCompat.Builder(context, PARTNER_SHORTCUT_ID)
+                .setShortLabel(safeName)
+                .setLongLabel("Chat with $safeName")
+                .setPerson(person)
+                .setLongLived(true)
+                .setIntent(openChatIntent)
+                .apply {
+                    if (avatarBmp != null) setIcon(IconCompat.createWithBitmap(avatarBmp))
+                }
+                .build()
+            ShortcutManagerCompat.pushDynamicShortcut(context, shortcut)
+        }
+    }
+
     fun notifyIncomingCall(
         partnerName: String,
         isVideo: Boolean,
@@ -200,10 +234,47 @@ class LoveNotificationManager(private val context: Context) {
         runCatching {
             val manager = context.getSystemService(NotificationManager::class.java) ?: return
             ensureChannels(manager)
-            val pi = launchPendingIntent("home")
+            val fullScreenPi = launchPendingIntent("home")
             val avatarBmp = if (!discreet) loadCircularAvatarBitmap(partnerAvatarPath) else null
+            val displayCaller = if (discreet) "Love Connect" else partnerName.ifBlank { "Partner" }
             val title = if (discreet) "Love Connect" else if (isVideo) "Incoming video call" else "Incoming voice call"
-            val body = if (discreet) "Incoming call · Tap to open" else "$partnerName is calling you · Tap to answer"
+            val body = if (discreet) "Incoming call · Tap to open" else "$displayCaller is calling you"
+
+            val callerPerson = Person.Builder()
+                .setName(displayCaller)
+                .setImportant(true)
+                .apply { if (avatarBmp != null) setIcon(IconCompat.createWithBitmap(avatarBmp)) }
+                .build()
+
+            val declineIntent = Intent(ACTION_CALL_DECLINE).setPackage(context.packageName)
+            val declinePi = PendingIntent.getBroadcast(
+                context,
+                7181,
+                declineIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+
+            val acceptIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)?.apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra("lc_route", "home")
+                putExtra("lc_call_action", "accept")
+            }
+            val acceptPi = if (acceptIntent != null) {
+                PendingIntent.getActivity(
+                    context,
+                    7182,
+                    acceptIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+            } else {
+                PendingIntent.getBroadcast(
+                    context,
+                    7182,
+                    Intent(ACTION_CALL_ACCEPT).setPackage(context.packageName),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+            }
+
             val notif = NotificationCompat.Builder(context, CHANNEL_CALLS)
                 .setSmallIcon(android.R.drawable.sym_action_call)
                 .setContentTitle(title)
@@ -212,14 +283,18 @@ class LoveNotificationManager(private val context: Context) {
                 .setCategory(NotificationCompat.CATEGORY_CALL)
                 .setVisibility(if (discreet) NotificationCompat.VISIBILITY_PRIVATE else NotificationCompat.VISIBILITY_PUBLIC)
                 .setSilent(silent)
-                .setAutoCancel(true)
                 .setOngoing(true)
+                .setAutoCancel(false)
+                .setStyle(
+                    NotificationCompat.CallStyle.forIncomingCall(callerPerson, declinePi, acceptPi)
+                        .setIsVideo(isVideo),
+                )
                 .apply {
                     if (avatarBmp != null) setLargeIcon(avatarBmp)
-                    if (pi != null) {
-                        setContentIntent(pi)
+                    if (fullScreenPi != null) {
+                        setContentIntent(fullScreenPi)
                         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE || manager.canUseFullScreenIntent()) {
-                            setFullScreenIntent(pi, true)
+                            setFullScreenIntent(fullScreenPi, true)
                         }
                     }
                 }
@@ -298,9 +373,12 @@ class LoveNotificationManager(private val context: Context) {
                 .setContentTitle(if (discreet) "Love Connect" else partnerName)
                 .setContentText(if (discreet) "New message from your partner" else preview.take(200))
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                .setShortcutId(PARTNER_SHORTCUT_ID)
                 .setVisibility(if (discreet) NotificationCompat.VISIBILITY_PRIVATE else NotificationCompat.VISIBILITY_PUBLIC)
                 .setAutoCancel(true)
                 .apply {
+                    if (!discreet) ensurePartnerConversationShortcut(partnerName, partnerAvatarPath)
                     if (pi != null) setContentIntent(pi)
                     if (avatarBmp != null) setLargeIcon(avatarBmp)
                     if (!discreet) {

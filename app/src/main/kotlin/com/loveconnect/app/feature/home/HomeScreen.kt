@@ -133,6 +133,7 @@ fun HomeScreen(
     val notes by repository.notesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val events by repository.calendarEventsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val pokes by repository.pokesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val totalPokeCount by repository.totalPokeCountFlow.collectAsStateWithLifecycle(initialValue = 0)
 
     val startDate = remember(profile.relationshipStartIso) {
         runCatching { LocalDate.parse(profile.relationshipStartIso) }.getOrElse { LocalDate.now().minusMonths(8) }
@@ -577,9 +578,14 @@ fun HomeScreen(
                 onSnapToWidget = { onNavigateToRoute("camera_widget") },
             )
 
-            // Living Animated Radiant Garden (grows strictly from chats, widgets, Mochi care & heartbeats — not tap-farmable!)
+            // Living 10-Stage Animated Garden (6 Vector + 6 Anime themes, grows strictly from real couple moments!)
             if (profile.showBloomCompanion) {
-                RadiantGardenCard(points = profile.bloomPoints)
+                RadiantGardenCard(
+                    points = profile.bloomPoints,
+                    gardenStyle = profile.gardenStyle,
+                    gardenThemeId = profile.gardenThemeId,
+                    gardenAssets = repository.gardenAssets,
+                )
             }
 
             if (partnerCareHint != null) {
@@ -606,7 +612,7 @@ fun HomeScreen(
                 ) {
                     Text(text = "Heartbeat & pokes", style = LoveTheme.type.title2, color = colors.textPrimary)
                     Text(
-                        text = "${pokes.size} sent",
+                        text = "${maxOf(totalPokeCount, pokes.size)} sent",
                         style = LoveTheme.type.monoCaption,
                         color = colors.textSecondary,
                     )

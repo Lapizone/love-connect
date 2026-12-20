@@ -210,6 +210,16 @@ data class DailyQuestionSyncState(
     val history: List<DailyQuestionHistoryEntry> = emptyList(),
 )
 
+enum class ChatSendStatus { SENDING, SENT, FAILED }
+
+data class ChatOutgoingState(
+    val messageId: String,
+    val status: ChatSendStatus,
+    val progress: Float = 0f,
+    val errorReason: String = "",
+    val retryAction: (suspend () -> Unit)? = null,
+)
+
 @Serializable
 data class DateWheelSlice(
     val label: String,
@@ -564,6 +574,104 @@ class LoveRepository @Inject constructor(
     val placesFlow: Flow<List<PlaceMemoryEntity>> = db.placesDao().observeAll()
     val quotesFlow: Flow<List<SavedQuoteEntity>> = db.quotesAndPokesDao().observeQuotes()
     val pokesFlow: Flow<List<PokeHistoryEntity>> = db.quotesAndPokesDao().observePokes()
+    val totalPokeCountFlow: Flow<Int> = db.quotesAndPokesDao().observeTotalPokeCount()
+
+    val gardenAssets: GardenAssetRepository by lazy { GardenAssetRepository(context) }
+    val googleCalendarClient: com.loveconnect.core.network.calendar.GoogleCalendarClient by lazy {
+        com.loveconnect.core.network.calendar.GoogleCalendarClient()
+    }
+
+    private val _outgoingChatStates = MutableStateFlow<Map<String, ChatOutgoingState>>(emptyMap())
+    val outgoingChatStates: StateFlow<Map<String, ChatOutgoingState>> = _outgoingChatStates.asStateFlow()
+
+    fun isDeviceOnline(): Boolean {
+        val cm = context.getSystemService(android.net.ConnectivityManager::class.java) ?: return true
+        val net = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(net) ?: return false
+        return caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
+    fun updateOutgoingChatState(
+        messageId: String,
+        status: ChatSendStatus,
+        progress: Float = 0f,
+        errorReason: String = "",
+        retryAction: (suspend () -> Unit)? = null,
+    ) {
+        if (status == ChatSendStatus.SENT) {
+            _outgoingChatStates.value = _outgoingChatStates.value - messageId
+        } else {
+            _outgoingChatStates.value = _outgoingChatStates.value +
+                (messageId to ChatOutgoingState(messageId, status, progress.coerceIn(0f, 1f), errorReason, retryAction))
+        }
+    }
+
+    suspend fun retryFailedChatMessage(messageId: String) {
+        val st = _outgoingChatStates.value[messageId] ?: return
+        val action = st.retryAction ?: return
+        if (!isDeviceOnline()) {
+            haptics.error()
+            showTopToast("No internet connection", isError = true)
+            return
+        }
+        updateOutgoingChatState(messageId, ChatSendStatus.SENDING, progress = 0.25f)
+        runCatching { action() }.onFailure { err ->
+            haptics.error()
+            updateOutgoingChatState(
+                messageId = messageId,
+                status = ChatSendStatus.FAILED,
+                errorReason = if (!isDeviceOnline()) "No internet connection" else (err.message ?: "Send failed"),
+                retryAction = action,
+            )
+        }
+    }
+
+    suspend fun syncGoogleCalendarNow(accessToken: String? = null): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            val token = accessToken ?: com.loveconnect.app.util.GoogleCalendarAuthHelper.tryGetSilentAccessToken(context)
+                ?: error("Connect Google Calendar in Settings first")
+            val remote = googleCalendarClient.listUpcomingEvents(token).getOrThrow()
+            val encoded = json.encodeToString(
+                kotlinx.serialization.builtins.ListSerializer(
+                    com.loveconnect.core.network.calendar.GoogleCalendarEventDto.serializer(),
+                ),
+                remote,
+            )
+            prefs.updateProfile {
+                it.copy(
+                    googleCalendarConnected = true,
+                    lastGoogleCalendarSyncMs = System.currentTimeMillis(),
+                    googleCalendarEventsJson = encoded,
+                )
+            }
+            // Push any local Love Connect events not yet synced to Google Calendar
+            val localEvents = db.calendarDao().observeAll().first()
+            val existingLcIds = remote.map { it.loveConnectId }.filter { it.isNotBlank() }.toSet()
+            localEvents.filter { it.id !in existingLcIds }.take(25).forEach { ev ->
+                runCatching {
+                    googleCalendarClient.upsertLoveConnectEvent(
+                        accessToken = token,
+                        loveConnectId = ev.id,
+                        title = ev.title,
+                        dateIso = ev.dateIso,
+                        timeLabel = ev.timeLabel,
+                        notes = ev.notes,
+                    )
+                }
+            }
+            remote.size
+        }
+    }
+
+    suspend fun syncCallSettingsToEngine() {
+        val p = prefs.profileFlow.first()
+        callManager.updateAudioVideoSettings(
+            noiseCancelLevel = p.callNoiseCancellationLevel,
+            clarityEnabled = p.callVoiceClarityEnabled,
+            clarityBoost = p.callVoiceClarityBoost,
+            hdVideo = p.callHdVideoEnabled,
+        )
+    }
 
     private val _partnerTelemetry = MutableStateFlow(
         LocationTelemetry(
@@ -2125,32 +2233,70 @@ class LoveRepository @Inject constructor(
         )
         haptics.tick()
         sfx.playMessageSent()
+
+        val dto = SyncedMessageDto(
+            id = id,
+            senderUid = myUid,
+            msgType = msgType,
+            bodyText = text.trim(),
+            vaultItemId = vaultItemId,
+            viewOnce = viewOnce,
+            replyToId = replyToId,
+            replyToSender = replyToSender,
+            replyToSnippet = replyToSnippet,
+            isBumped = isBumped,
+            createdAtEpochMs = now,
+        )
+
+        if (syncEngine.isFirebaseConfigured) {
+            if (!isDeviceOnline()) {
+                haptics.error()
+                updateOutgoingChatState(
+                    messageId = id,
+                    status = ChatSendStatus.FAILED,
+                    progress = 0f,
+                    errorReason = "No internet connection",
+                    retryAction = {
+                        syncEngine.pushEncryptedMessage(dto)
+                        updateOutgoingChatState(id, ChatSendStatus.SENT)
+                        db.messageDao().markSynced(id)
+                    },
+                )
+                return
+            }
+            updateOutgoingChatState(id, ChatSendStatus.SENDING, progress = 0.45f)
+            runCatching {
+                syncEngine.pushEncryptedMessage(dto)
+                updateOutgoingChatState(id, ChatSendStatus.SENT)
+            }.onFailure { err ->
+                haptics.error()
+                updateOutgoingChatState(
+                    messageId = id,
+                    status = ChatSendStatus.FAILED,
+                    progress = 0f,
+                    errorReason = if (!isDeviceOnline()) "No internet connection" else (err.message ?: "Send failed"),
+                    retryAction = {
+                        syncEngine.pushEncryptedMessage(dto)
+                        updateOutgoingChatState(id, ChatSendStatus.SENT)
+                        db.messageDao().markSynced(id)
+                    },
+                )
+                return
+            }
+        }
+
         syncScope.launch {
             recordChatStreakActivity(myUid, now)
             awardPetPassiveXp(2)
             growBloom(1)
         }
         emitPetPulse(trigger = "message_sent", animAction = "hop")
-        syncEngine.pushEncryptedMessage(
-            SyncedMessageDto(
-                id = id,
-                senderUid = myUid,
-                msgType = msgType,
-                bodyText = text.trim(),
-                vaultItemId = vaultItemId,
-                viewOnce = viewOnce,
-                replyToId = replyToId,
-                replyToSender = replyToSender,
-                replyToSnippet = replyToSnippet,
-                isBumped = isBumped,
-                createdAtEpochMs = now,
-            ),
-        )
         val pushPreview = when (msgType) {
             "gif", "gif_vault" -> "Sent a GIF"
             "photo" -> "Sent a photo"
             "video" -> "Sent a video"
             "voice" -> text.substringBefore("|").ifBlank { "Voice message" }
+            "file" -> "Sent file: ${text.trim().take(60)}"
             "call_log" -> "Call update"
             else -> text.trim().take(140)
         }
@@ -3662,6 +3808,21 @@ class LoveRepository @Inject constructor(
                 ),
             ),
         )
+        syncScope.launch {
+            if (prefs.profileFlow.first().googleCalendarConnected) {
+                val token = com.loveconnect.app.util.GoogleCalendarAuthHelper.tryGetSilentAccessToken(context)
+                if (!token.isNullOrBlank()) {
+                    googleCalendarClient.upsertLoveConnectEvent(
+                        accessToken = token,
+                        loveConnectId = id,
+                        title = title.trim(),
+                        dateIso = dateIso,
+                        timeLabel = timeLabel.trim(),
+                        notes = notes.trim(),
+                    )
+                }
+            }
+        }
     }
 
     suspend fun saveNote(
@@ -3734,6 +3895,14 @@ class LoveRepository @Inject constructor(
     ) = withContext(Dispatchers.IO) {
         db.calendarDao().deleteById(id)
         if (pushRemote) {
+            syncScope.launch {
+                if (prefs.profileFlow.first().googleCalendarConnected) {
+                    val token = com.loveconnect.app.util.GoogleCalendarAuthHelper.tryGetSilentAccessToken(context)
+                    if (!token.isNullOrBlank()) {
+                        googleCalendarClient.deleteEventByLoveConnectId(token, id)
+                    }
+                }
+            }
             val tombstone = json.encodeToString(
                 SyncedCalendarEventDto.serializer(),
                 SyncedCalendarEventDto(

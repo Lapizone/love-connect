@@ -89,6 +89,7 @@ import com.loveconnect.core.designsystem.components.LoveBackgroundCanvas
 import com.loveconnect.core.designsystem.components.LoveButton
 import com.loveconnect.core.designsystem.components.LoveButtonVariant
 import com.loveconnect.core.designsystem.components.LoveCard
+import com.loveconnect.core.designsystem.components.LoveConfirmDeleteDialog
 import com.loveconnect.core.designsystem.components.LoveDatePickerField
 import com.loveconnect.core.designsystem.components.LoveIcon
 import com.loveconnect.core.designsystem.components.LoveSegmentedControl
@@ -242,6 +243,8 @@ fun AtlasScreen(repository: LoveRepository) {
     val partnerFreshness = remember(partnerLoc.updatedAtEpochMs, nowMs) {
         ChatLinkAndPresenceHelper.formatRelativeTime(partnerLoc.updatedAtEpochMs, nowMs)
     }
+    var pendingDeleteFenceId by remember { mutableStateOf<String?>(null) }
+    var pendingDeletePlaceId by remember { mutableStateOf<String?>(null) }
 
     var hasFineLocation by remember {
         mutableStateOf(
@@ -738,7 +741,7 @@ fun AtlasScreen(repository: LoveRepository) {
                                     modifier = Modifier
                                         .defaultMinSize(minWidth = LoveSpacing.MinTouchTarget, minHeight = LoveSpacing.MinTouchTarget)
                                         .clip(RoundedCornerShape(LoveRadius.R12))
-                                        .clickable { tapFeedback(); scope.launch { repository.removeGeofence(fence.id) } },
+                                        .clickable { tapFeedback(); pendingDeleteFenceId = fence.id },
                                 ) {
                                     LoveIcon(iconRes = LoveIcons.Trash, contentDescription = "Remove spot", tint = colors.iconSubtle, size = 18.dp)
                                 }
@@ -965,7 +968,7 @@ fun AtlasScreen(repository: LoveRepository) {
                                     .background(colors.surfaceSecondary)
                                     .clickable {
                                         tapFeedback()
-                                        scope.launch { repository.deletePlace(place.id) }
+                                        pendingDeletePlaceId = place.id
                                     },
                             ) {
                                 LoveIcon(
@@ -1001,6 +1004,31 @@ fun AtlasScreen(repository: LoveRepository) {
                 }
             }
         }
+    }
+    val delFence = pendingDeleteFenceId
+    if (delFence != null) {
+        LoveConfirmDeleteDialog(
+            title = "Remove Arrive Safely spot?",
+            message = "You will stop getting arrival alerts for this spot.",
+            confirmLabel = "Remove",
+            onConfirm = {
+                pendingDeleteFenceId = null
+                scope.launch { repository.removeGeofence(delFence) }
+            },
+            onDismiss = { pendingDeleteFenceId = null },
+        )
+    }
+    val delPlace = pendingDeletePlaceId
+    if (delPlace != null) {
+        LoveConfirmDeleteDialog(
+            title = "Delete saved place?",
+            message = "This memory pin will be removed for both of you.",
+            onConfirm = {
+                pendingDeletePlaceId = null
+                scope.launch { repository.deletePlace(delPlace) }
+            },
+            onDismiss = { pendingDeletePlaceId = null },
+        )
     }
 }
 

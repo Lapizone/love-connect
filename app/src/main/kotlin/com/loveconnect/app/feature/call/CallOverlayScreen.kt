@@ -13,6 +13,11 @@ import android.view.View
 import android.view.ViewOutlineProvider
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
@@ -27,6 +32,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -52,6 +59,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -81,9 +89,12 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.loveconnect.app.data.LoveRepository
+import com.loveconnect.app.feature.camera.PhotoFilterArtisticOverlay
+import com.loveconnect.app.feature.camera.PhotoFilterEngine
 import com.loveconnect.core.common.model.ActiveCallState
 import com.loveconnect.core.common.model.CallStatus
 import com.loveconnect.core.common.model.CallType
+import com.loveconnect.core.common.model.PhotoFilterPreset
 import com.loveconnect.core.common.model.PokePattern
 import com.loveconnect.core.common.time.LoveTimeFormatter
 import com.loveconnect.core.designsystem.components.LocalUse24HourTime
@@ -317,14 +328,13 @@ private fun SystemCallPipSurface(
             )
         }
 
-        // Live remote video SurfaceViewRenderer on top when video call
+        // Live remote video TextureView on top when video call
         if (state.callType == CallType.VIDEO) {
             key(state.callId, "sys_pip_remote") {
-                WebRtcSurfaceVideoView(
+                WebRtcTextureVideoView(
                     rendererName = "sys_pip_remote",
                     eglContext = repository.callManager.sharedEglContext(),
                     mirror = false,
-                    zOrderMediaOverlay = false,
                     onAttach = { repository.callManager.attachRemoteRenderer(it) },
                     onDetach = { sink, onDone -> repository.callManager.detachRemoteRenderer(sink, onDone) },
                     modifier = Modifier.fillMaxSize(),
@@ -378,6 +388,40 @@ private fun FullScreenCallSurface(
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var heartbeatFlash by remember { mutableStateOf(false) }
     var hasRemoteVideoFrame by remember(state.callId) { mutableStateOf(false) }
+    var swappedFeeds by remember(state.callId) { mutableStateOf(false) }
+    var hudVisible by remember(state.callId) { mutableStateOf(true) }
+    var hudTouchNonce by remember { mutableIntStateOf(0) }
+    var showFilterStrip by remember { mutableStateOf(false) }
+    var activeCallFilter by remember { mutableStateOf(PhotoFilterPreset.NORMAL) }
+    val profile by repository.profileFlow.collectAsStateWithLifecycle(initialValue = com.loveconnect.core.database.prefs.CoupleProfilePrefs())
+    val density = LocalDensity.current
+    val pipOffsetX = remember(state.callId) { Animatable(0f) }
+    val pipOffsetY = remember(state.callId) { Animatable(0f) }
+
+    val callFilterOptions = remember {
+        listOf(
+            PhotoFilterPreset.NORMAL,
+            PhotoFilterPreset.SOFT_DREAMY,
+            PhotoFilterPreset.HEART_BOKEH,
+            PhotoFilterPreset.ROSY_GLOW,
+            PhotoFilterPreset.GOLDEN_HOUR,
+            PhotoFilterPreset.KODAK_35MM,
+            PhotoFilterPreset.WARM_FILM,
+            PhotoFilterPreset.STARBURST,
+            PhotoFilterPreset.VINTAGE_BW,
+        )
+    }
+
+    LaunchedEffect(hudTouchNonce, state.status, profile.callAutoFadeUi, showFilterStrip) {
+        if (!profile.callAutoFadeUi || state.status != CallStatus.CONNECTED || state.callType != CallType.VIDEO || showFilterStrip) {
+            hudVisible = true
+            return@LaunchedEffect
+        }
+        if (hudVisible) {
+            delay(4_000L)
+            hudVisible = false
+        }
+    }
 
     LaunchedEffect(state.status, state.startedAtEpochMs) {
         while (state.status == CallStatus.CONNECTED) {
@@ -403,28 +447,73 @@ private fun FullScreenCallSurface(
         label = "pulse_r",
     )
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF0E0D0E)),
+            .background(Color(0xFF0E0D0E))
+            .clickable(
+                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                indication = null,
+            ) {
+                hudVisible = !hudVisible
+                if (hudVisible) hudTouchNonce++
+            },
     ) {
-        // Remote WebRTC Video Renderer (official SurfaceViewRenderer)
+        val stageW = maxWidth
+        val stageH = maxHeight
+        val mainGpuFilter = remember(activeCallFilter, stageW, stageH) {
+            if (activeCallFilter == PhotoFilterPreset.NORMAL) null
+            else PhotoFilterEngine.composeRenderEffect(
+                activeCallFilter,
+                with(density) { stageW.toPx() },
+                with(density) { stageH.toPx() },
+            )
+        }
+
+        // Main Full-Screen WebRTC Video Renderer (Swappable between Remote & Local via TextureView!)
         if (state.callType == CallType.VIDEO && state.status == CallStatus.CONNECTED) {
-            key(state.callId, "full_remote") {
-                WebRtcSurfaceVideoView(
-                    rendererName = "full_remote",
-                    eglContext = repository.callManager.sharedEglContext(),
-                    mirror = false,
-                    zOrderMediaOverlay = false,
-                    onAttach = { repository.callManager.attachRemoteRenderer(it) },
-                    onDetach = { sink, onDone -> repository.callManager.detachRemoteRenderer(sink, onDone) },
-                    onFirstFrameRendered = { hasRemoteVideoFrame = true },
+            if (swappedFeeds) {
+                key(state.callId, "full_main_local") {
+                    WebRtcTextureVideoView(
+                        rendererName = "full_main_local",
+                        eglContext = repository.callManager.sharedEglContext(),
+                        mirror = state.isFrontCamera,
+                        renderEffect = mainGpuFilter,
+                        onAttach = { repository.callManager.attachLocalRenderer(it) },
+                        onDetach = { sink, onDone -> repository.callManager.detachLocalRenderer(sink, onDone) },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            } else {
+                key(state.callId, "full_main_remote") {
+                    WebRtcTextureVideoView(
+                        rendererName = "full_main_remote",
+                        eglContext = repository.callManager.sharedEglContext(),
+                        mirror = false,
+                        renderEffect = mainGpuFilter,
+                        onAttach = { repository.callManager.attachRemoteRenderer(it) },
+                        onDetach = { sink, onDone -> repository.callManager.detachRemoteRenderer(sink, onDone) },
+                        onFirstFrameRendered = { hasRemoteVideoFrame = true },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+            if (activeCallFilter != PhotoFilterPreset.NORMAL) {
+                PhotoFilterArtisticOverlay(
+                    preset = activeCallFilter,
+                    animated = true,
                     modifier = Modifier.fillMaxSize(),
                 )
             }
         }
 
-        // Top Bar: Call Type pill + In-App PiP + Android System Pop-Out + Sleep Call
+        // Top Bar: Call Type pill + Krisp NC + In-App PiP + Android System Pop-Out + Sleep Call (Auto-fades!)
+        AnimatedVisibility(
+            visible = hudVisible || state.status != CallStatus.CONNECTED || state.callType != CallType.VIDEO,
+            enter = fadeIn(tween(200)) + slideInVertically { -it / 2 },
+            exit = fadeOut(tween(280)) + slideOutVertically { -it / 2 },
+            modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
+        ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -440,6 +529,24 @@ private fun FullScreenCallSurface(
             )
             if (state.status != CallStatus.RINGING_INCOMING) {
                 Row(horizontalArrangement = Arrangement.spacedBy(LoveSpacing.Space75)) {
+                    CallTopActionPill(
+                        iconRes = LoveIcons.Microphone,
+                        label = if (profile.callNoiseCancellationLevel > 0) "NC" else "NC off",
+                        contentDescription = "Toggle noise cancellation",
+                        onClick = {
+                            hudTouchNonce++
+                            val next = if (profile.callNoiseCancellationLevel > 0) 0 else 2
+                            scope.launch {
+                                repository.prefs.updateProfile { it.copy(callNoiseCancellationLevel = next) }
+                                repository.callManager.updateAudioVideoSettings(
+                                    noiseCancelLevel = next,
+                                    clarityEnabled = profile.callVoiceClarityEnabled,
+                                    clarityBoost = profile.callVoiceClarityBoost,
+                                    hdVideo = profile.callHdVideoEnabled,
+                                )
+                            }
+                        },
+                    )
                     CallTopActionPill(
                         iconRes = LoveIcons.Minimize,
                         label = "In-app",
@@ -461,6 +568,7 @@ private fun FullScreenCallSurface(
                     )
                 }
             }
+        }
         }
 
         // Center Partner Presence Emblem (for Voice calls, Ringing, or while Video first frame arrives)
@@ -531,44 +639,91 @@ private fun FullScreenCallSurface(
             }
         }
 
-        // Local Self-Preview Camera Frame (TextureView clipped natively by Compose RoundedCornerShape -> ZERO sharp corner overflow!)
+        // Draggable Corner Self-View / Remote-View PiP Frame (TextureView clipped pixel-perfectly by Compose!)
         if (state.callType == CallType.VIDEO && state.isVideoEnabled && state.status != CallStatus.RINGING_INCOMING) {
             val previewShape = RoundedCornerShape(LoveRadius.R16)
             val previewW = if (isLandscape) 152.dp else 114.dp
             val previewH = if (isLandscape) 100.dp else 158.dp
+            val maxDragLeftPx = with(density) { -(stageW - previewW - 32.dp).coerceAtLeast(0.dp).toPx() }
+            val maxDragDownPx = with(density) { (stageH - previewH - 220.dp).coerceAtLeast(0.dp).toPx() }
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .statusBarsPadding()
                     .padding(top = if (isLandscape) 64.dp else 84.dp, end = LoveSpacing.Space200)
+                    .offset { IntOffset(pipOffsetX.value.roundToInt(), pipOffsetY.value.roundToInt()) }
                     .size(width = previewW, height = previewH)
                     .shadow(10.dp, previewShape)
                     .clip(previewShape)
                     .background(Color(0xFF1D1A1C))
-                    .border(2.dp, colors.borderAction, previewShape),
+                    .pointerInput(maxDragLeftPx, maxDragDownPx) {
+                        detectDragGestures(
+                            onDragEnd = {
+                                val targetX = if (pipOffsetX.value < maxDragLeftPx / 2f) maxDragLeftPx else 0f
+                                val targetY = if (pipOffsetY.value > maxDragDownPx / 2f) maxDragDownPx else 0f
+                                scope.launch {
+                                    pipOffsetX.animateTo(targetX, spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium))
+                                }
+                                scope.launch {
+                                    pipOffsetY.animateTo(targetY, spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium))
+                                }
+                            },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                scope.launch {
+                                    pipOffsetX.snapTo((pipOffsetX.value + dragAmount.x).coerceIn(maxDragLeftPx, 0f))
+                                    pipOffsetY.snapTo((pipOffsetY.value + dragAmount.y).coerceIn(0f, maxDragDownPx))
+                                }
+                            },
+                        )
+                    }
+                    .clickable {
+                        hudTouchNonce++
+                        swappedFeeds = !swappedFeeds
+                    },
             ) {
-                key(state.callId, "full_local") {
-                    WebRtcSurfaceVideoView(
-                        rendererName = "full_local",
-                        eglContext = repository.callManager.sharedEglContext(),
-                        mirror = state.isFrontCamera,
-                        zOrderMediaOverlay = true,
-                        cornerRadius = LoveRadius.R16,
-                        borderColorArgb = colors.borderAction.toArgb(),
-                        onAttach = { repository.callManager.attachLocalRenderer(it) },
-                        onDetach = { sink, onDone -> repository.callManager.detachLocalRenderer(sink, onDone) },
-                        modifier = Modifier.fillMaxSize(),
-                    )
+                if (swappedFeeds) {
+                    key(state.callId, "pip_remote_swapped") {
+                        WebRtcTextureVideoView(
+                            rendererName = "pip_remote_swapped",
+                            eglContext = repository.callManager.sharedEglContext(),
+                            mirror = false,
+                            onAttach = { repository.callManager.attachRemoteRenderer(it) },
+                            onDetach = { sink, onDone -> repository.callManager.detachRemoteRenderer(sink, onDone) },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                } else {
+                    key(state.callId, "pip_local") {
+                        WebRtcTextureVideoView(
+                            rendererName = "pip_local",
+                            eglContext = repository.callManager.sharedEglContext(),
+                            mirror = state.isFrontCamera,
+                            onAttach = { repository.callManager.attachLocalRenderer(it) },
+                            onDetach = { sink, onDone -> repository.callManager.detachLocalRenderer(sink, onDone) },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
                 }
+                // Crisp outer border overlay drawn on top of clipped TextureView so corners stay razor clean
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .border(2.dp, colors.borderAction, previewShape),
+                )
             }
         }
 
-        // Bottom Controls Dock
+        // Bottom Controls Dock + Live Call Filter Strip (Auto-fades when idle!)
+        AnimatedVisibility(
+            visible = hudVisible || state.status != CallStatus.CONNECTED || state.callType != CallType.VIDEO,
+            enter = fadeIn(tween(200)) + slideInVertically { it / 2 },
+            exit = fadeOut(tween(280)) + slideOutVertically { it / 2 },
+            modifier = Modifier.align(Alignment.BottomCenter).widthIn(max = 520.dp).fillMaxWidth(),
+        ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .widthIn(max = 520.dp)
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .padding(
@@ -576,6 +731,37 @@ private fun FullScreenCallSurface(
                     vertical = if (isLandscape) LoveSpacing.Space100 else LoveSpacing.Space300,
                 ),
         ) {
+            AnimatedVisibility(visible = showFilterStrip && state.callType == CallType.VIDEO) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(bottom = LoveSpacing.Space100),
+                ) {
+                    callFilterOptions.forEach { preset ->
+                        val selected = preset == activeCallFilter
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(LoveRadius.Full))
+                                .background(if (selected) colors.actionPrimary else Color(0xCC1B191B))
+                                .border(1.dp, if (selected) colors.actionPrimary else Color(0x55FFFFFF), RoundedCornerShape(LoveRadius.Full))
+                                .clickable {
+                                    hudTouchNonce++
+                                    activeCallFilter = preset
+                                }
+                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                        ) {
+                            Text(
+                                text = preset.label,
+                                style = LoveTheme.type.caption4,
+                                color = if (selected) colors.textOnAction else Color.White,
+                            )
+                        }
+                    }
+                }
+            }
             if (state.callType == CallType.VIDEO && state.status == CallStatus.CONNECTED) {
                 Text(
                     text = "$partnerName · $durationLabel",
@@ -633,7 +819,13 @@ private fun FullScreenCallSurface(
                             iconRes = LoveIcons.CameraRotate,
                             label = "Flip",
                             active = false,
-                            onClick = { repository.callManager.flipCamera() },
+                            onClick = { hudTouchNonce++; repository.callManager.flipCamera() },
+                        )
+                        CallControlCircle(
+                            iconRes = LoveIcons.Sparkle,
+                            label = "Filters",
+                            active = showFilterStrip || activeCallFilter != PhotoFilterPreset.NORMAL,
+                            onClick = { hudTouchNonce++; showFilterStrip = !showFilterStrip },
                         )
                     } else {
                         CallControlCircle(
@@ -665,6 +857,7 @@ private fun FullScreenCallSurface(
                     )
                 }
             }
+        }
         }
     }
 }
